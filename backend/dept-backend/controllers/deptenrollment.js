@@ -33,153 +33,94 @@ const createTransporter = () => {
   });
 };
 
-// Add enrollment data
+const { normalizeRecords, withNamedLock, isFinalSubmissionLocked, sendError, InputError } = require('./countUtils');
+
+// Replace one cell (all rows that match its key, including legacy duplicates) with a single row.
+async function replaceEnrollmentCell(connection, r) {
+  await connection.query(
+    `DELETE FROM student_enrollment
+      WHERE academic_year = ? AND dept_id = ? AND degree_level = ? AND year = ?
+        AND category_id = ? AND subcategory_id = ? AND gender_id = ?`,
+    [r.academic_year, r.dept_id, r.degree_level, r.year, r.category_id, r.subcategory_id, r.gender_id]
+  );
+  if (r.count > 0) {
+    await connection.query(
+      `INSERT INTO student_enrollment
+         (academic_year, dept_id, category_id, subcategory_id, gender_id, count, year, degree_level, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Completed')`,
+      [r.academic_year, r.dept_id, r.category_id, r.subcategory_id, r.gender_id, r.count, r.year, r.degree_level]
+    );
+  }
+}
+
+// Add enrollment data (first submission of one year). A year can be submitted only once;
+// later changes must go through Edit (updateEnrollmentData). Submitting again used to
+// INSERT a second copy of every row and double all totals.
 exports.addEnrollmentData = async (req, res) => {
-  const connection = await pool.getConnection();
+  let connection;
   try {
-    await connection.beginTransaction();
-    const { records } = req.body;
-
-    if (!Array.isArray(records)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid data format'
-      });
-    }
-
-    for (const record of records) {
-      const {
-        academic_year,
-        dept_id,
-        category_id,
-        subcategory_id,
-        gender_id,
-        count,
-        year,
-        degree_level
-      } = record;
-
-      if (
-        count > 0 &&
-        academic_year &&
-        dept_id &&
-        category_id &&
-        subcategory_id &&
-        gender_id &&
-        year &&
-        degree_level
-      ) {
-        await connection.query(
-          `INSERT INTO student_enrollment 
-           (academic_year, dept_id, category_id, subcategory_id, gender_id, count, year, degree_level, status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [academic_year, dept_id, category_id, subcategory_id, gender_id, count, year, degree_level, 'Completed']
+    const { records, scope } = normalizeRecords(req.body && req.body.records);
+    connection = await pool.getConnection();
+    await withNamedLock(connection, `enr|${scope.dept_id}|${scope.academic_year}|${scope.degree_level}|${scope.year}`, async () => {
+      await connection.beginTransaction();
+      try {
+        if (await isFinalSubmissionLocked(connection, scope, 'Student Enrollment')) {
+          throw new InputError('Final submission is locked for this academic year. Ask the Admin to unlock it.', 423);
+        }
+        const [existing] = await connection.query(
+          `SELECT COUNT(*) AS n FROM student_enrollment
+            WHERE dept_id = ? AND academic_year = ? AND degree_level = ? AND year = ?`,
+          [scope.dept_id, scope.academic_year, scope.degree_level, scope.year]
         );
-      } else {
-        console.warn('Skipping invalid record:', record);
+        if (Number(existing[0].n) > 0) {
+          throw new InputError(
+            `${scope.year} enrollment for ${scope.academic_year} (${scope.degree_level}) is already saved. Use Edit to change it.`,
+            409,
+            { code: 'ALREADY_SUBMITTED' }
+          );
+        }
+        for (const r of records) {
+          if (r.count > 0) await replaceEnrollmentCell(connection, r);
+        }
+        await connection.commit();
+      } catch (e) {
+        await connection.rollback();
+        throw e;
       }
-    }
-
-    await connection.commit();
-    res.json({
-      success: true,
-      message: 'Enrollment data added successfully'
     });
-    // After successful commit, update year status to 'Completed'
-    if (records && records.length > 0) {
-      const { dept_id, year, academic_year, degree_level } = records[0];
-      await pool.query(
-        'UPDATE student_enrollment SET status = ? WHERE dept_id = ? AND year = ? AND academic_year = ? AND degree_level = ?',
-        ['Completed', dept_id, year, academic_year, degree_level]
-      );
-    }
+    res.json({ success: true, message: 'Enrollment data added successfully' });
   } catch (error) {
-    await connection.rollback();
-    res.status(500).json({
-      success: false,
-      message: 'Failed to add enrollment data',
-      error: error.message
-    });
+    sendError(res, error, 'Failed to add enrollment data');
   } finally {
-    connection.release();
+    if (connection) connection.release();
   }
 };
 
-// Update student enrollment data
+// Update student enrollment data. Each record REPLACES its cell (all matching rows),
+// so legacy duplicate rows are collapsed and a count of 0 removes the cell.
 exports.updateEnrollmentData = async (req, res) => {
-  const connection = await pool.getConnection();
+  let connection;
   try {
-    await connection.beginTransaction();
-    const { records } = req.body;
-
-    if (!Array.isArray(records)) {
-      return res.status(400).json({ success: false, message: 'Invalid data format' });
-    }
-
-    for (const record of records) {
-      const {
-        academic_year,
-        dept_id,
-        category_id,
-        subcategory_id,
-        gender_id,
-        count,
-        year,
-        degree_level
-      } = record;
-
-      // Find existing record first
-      const [existing] = await connection.query(
-        `SELECT id FROM student_enrollment 
-         WHERE academic_year = ? 
-         AND dept_id = ? 
-         AND category_id = ? 
-         AND subcategory_id = ? 
-         AND gender_id = ? 
-         AND year = ? 
-         AND degree_level = ?`,
-        [academic_year, dept_id, category_id, subcategory_id, gender_id, year, degree_level]
-      );
-
-      if (existing.length > 0) {
-        // If count is 0, delete the record instead of updating
-        if (count === 0) {
-          await connection.query(
-            `DELETE FROM student_enrollment WHERE id = ?`,
-            [existing[0].id]
-          );
-        } else {
-          // Update with non-zero count
-          await connection.query(
-            `UPDATE student_enrollment SET count = ? WHERE id = ?`,
-            [count, existing[0].id]
-          );
+    const { records, scope } = normalizeRecords(req.body && req.body.records);
+    connection = await pool.getConnection();
+    await withNamedLock(connection, `enr|${scope.dept_id}|${scope.academic_year}|${scope.degree_level}|${scope.year}`, async () => {
+      await connection.beginTransaction();
+      try {
+        if (await isFinalSubmissionLocked(connection, scope, 'Student Enrollment')) {
+          throw new InputError('Final submission is locked for this academic year. Ask the Admin to unlock it.', 423);
         }
-      } else if (count > 0) {
-        // Only insert new record if count > 0
-        await connection.query(
-          `INSERT INTO student_enrollment 
-           (academic_year, dept_id, category_id, subcategory_id, gender_id, 
-            count, year, degree_level, status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [academic_year, dept_id, category_id, subcategory_id, gender_id,
-           count, year, degree_level, 'Completed']
-        );
+        for (const r of records) await replaceEnrollmentCell(connection, r);
+        await connection.commit();
+      } catch (e) {
+        await connection.rollback();
+        throw e;
       }
-    }
-
-    await connection.commit();
-    res.json({ success: true, message: 'Enrollment data updated successfully' });
-
-  } catch (error) {
-    await connection.rollback();
-    res.status(500).json({ 
-      success: false, 
-      message: 'Failed to update enrollment data',
-      error: error.message 
     });
+    res.json({ success: true, message: 'Enrollment data updated successfully' });
+  } catch (error) {
+    sendError(res, error, 'Failed to update enrollment data');
   } finally {
-    connection.release();
+    if (connection) connection.release();
   }
 };
 
@@ -195,7 +136,7 @@ exports.getStudentDetails = async (req, res) => {
         sd.degree_level,
         c.name as category,
         sc.name as subcategory,
-        sd.status,
+        MAX(sd.status) as status,
         SUM(CASE WHEN g.name = 'Male' THEN sd.count ELSE 0 END) as male_count,
         SUM(CASE WHEN g.name = 'Female' THEN sd.count ELSE 0 END) as female_count,
         SUM(CASE WHEN g.name = 'Transgender' THEN sd.count ELSE 0 END) as transgender_count
@@ -209,8 +150,7 @@ exports.getStudentDetails = async (req, res) => {
         sd.year, 
         sd.degree_level,
         c.name,
-        sc.name,
-        sd.status
+        sc.name
       ORDER BY sd.academic_year DESC, sd.year ASC, sd.degree_level ASC`,
       [deptId]
     );
@@ -251,15 +191,20 @@ exports.updateEnrollmentStatus = async (req, res) => {
 
 // Delete enrollment records by year and subcategories
 exports.deleteEnrollmentByYear = async (req, res) => {
-  const { dept_id, year, subcategories } = req.body;
-  if (!dept_id || !year || !subcategories) {
-    return res.status(400).json({ success: false, message: 'Missing parameters' });
+  try {
+    const { dept_id, year, subcategories, academic_year, degree_level } = req.body;
+    if (!dept_id || !year || !Array.isArray(subcategories) || !subcategories.length || !academic_year || !degree_level) {
+      return res.status(400).json({ success: false, message: 'dept_id, year, subcategories, academic_year and degree_level are required' });
+    }
+    await pool.query(
+      `DELETE FROM student_enrollment
+        WHERE dept_id = ? AND year = ? AND academic_year = ? AND degree_level = ? AND subcategory_id IN (?)`,
+      [dept_id, year, academic_year, degree_level, subcategories]
+    );
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Failed to delete enrollment data' });
   }
-  await pool.query(
-    `DELETE FROM student_enrollment WHERE dept_id = ? AND year = ? AND subcategory_id IN (?)`,
-    [dept_id, year, subcategories]
-  );
-  res.json({ success: true });
 };
 
 // Submit enrollment declaration
@@ -269,15 +214,20 @@ exports.submitEnrollmentDeclaration = async (req, res) => {
     if (!dept_id || !name || !department || !year || !type || !hod || !degree_level || !academic_year) {
       return res.status(400).json({ success: false, message: 'All fields are required' });
     }
-    // Delete previous submission for this dept/year/type/degree_level/academic_year
+    // A locked final submission must not be silently replaced (re-posting used to delete
+    // the locked row and insert an unlocked one).
+    if (await isFinalSubmissionLocked(pool, { dept_id, academic_year, degree_level }, type)) {
+      return res.status(423).json({ success: false, message: 'Final submission is already locked. Ask the Admin to unlock it.' });
+    }
+    // Delete previous (unlocked) submission for this dept/year/type/degree_level/academic_year
     await pool.query(
       `DELETE FROM submitted_data WHERE dept_id = ? AND year = ? AND type = ? AND degree_level = ? AND academic_year = ?`,
       [dept_id, year, type, degree_level, academic_year]
     );
     // Insert new submission
     await pool.query(
-      `INSERT INTO submitted_data 
-       (dept_id, name, department, year, type, hod, degree_level, academic_year, submitted_at, status) 
+      `INSERT INTO submitted_data
+       (dept_id, name, department, year, type, hod, degree_level, academic_year, submitted_at, status)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
       [dept_id, name, department, year, type, hod, degree_level, academic_year, 'Completed']
     );

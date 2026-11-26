@@ -185,8 +185,8 @@ exports.principleLogin = async (req, res) => {
 
     // Generate JWT token
     const token = jwt.sign(
-      { id: user.id, username: user.username },
-      process.env.JWT_SECRET || 'your-secret-key',
+      { id: user.id, username: user.username, role: 'principle' },
+      process.env.JWT_SECRET,
       { expiresIn: '24h' }
     );
 
@@ -372,11 +372,19 @@ exports.getDepartmentDetails = async (req, res) => {
       [deptId, academic_year]
     );
 
+    // degree levels for this department (the screen defaulted to UG, so PG departments showed 0)
+    const [degreeRows] = await pool.query(
+      'SELECT DISTINCT degree_level FROM department_users WHERE dept_id = ? AND degree_level IS NOT NULL',
+      [deptId]
+    );
+    const degree_levels = degreeRows.map(r => r.degree_level).filter(Boolean);
+
     res.json({
       success: true,
       academic_year,
       enrollmentDetails,
-      examinationDetails
+      examinationDetails,
+      degree_levels: degree_levels.length ? degree_levels : ['UG']
     });
   } catch (error) {
     console.error('Get department details error:', error);

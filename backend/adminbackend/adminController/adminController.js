@@ -4,7 +4,7 @@ const bcrypt = require('bcrypt');
 // Fetch all admins (include password)
 exports.getAllAdmins = async (req, res) => {
   try {
-    const [rows] = await pool.query('SELECT id, username, email, name, mobile, role, password, academic_year FROM admin');
+    const [rows] = await pool.query('SELECT id, username, email, name, mobile, role, academic_year FROM admin');
     res.json({ success: true, admins: rows });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Failed to fetch admins', error: error.message });
@@ -15,7 +15,7 @@ exports.getAllAdmins = async (req, res) => {
 exports.getAdminById = async (req, res) => {
   try {
     const { id } = req.params;
-    const [rows] = await pool.query('SELECT id, username, email, name, mobile, role, password, academic_year FROM admin WHERE id = ?', [id]);
+    const [rows] = await pool.query('SELECT id, username, email, name, mobile, role, academic_year FROM admin WHERE id = ?', [id]);
     if (rows.length === 0) return res.status(404).json({ success: false, message: 'Admin not found' });
     res.json({ success: true, admin: rows[0] });
   } catch (error) {

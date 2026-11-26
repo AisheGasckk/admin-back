@@ -5,7 +5,7 @@ const bcrypt = require('bcrypt');
 exports.getAllOfficeUsers = async (req, res) => {
   try {
     const [rows] = await pool.query(
-      'SELECT id, name, username, email, mobile, office_id, password, academic_year, locked FROM office_users'
+      'SELECT id, name, username, email, mobile, office_id, academic_year, locked FROM office_users'
     );
     res.json({ success: true, users: rows });
   } catch (error) {

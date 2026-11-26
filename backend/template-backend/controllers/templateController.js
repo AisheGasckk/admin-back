@@ -17,10 +17,10 @@ exports.getDepartmentEnrollmentSummary = async (req, res) => {
         SUM(CASE WHEN g.name = 'Female' THEN se.count ELSE 0 END) AS female_count,
         SUM(CASE WHEN g.name = 'Transgender' THEN se.count ELSE 0 END) AS transgender_count
       FROM student_enrollment se
-      JOIN department_users du ON se.dept_id = du.dept_id
+      JOIN (SELECT dept_id, MAX(department) AS department FROM department_users GROUP BY dept_id) du ON se.dept_id = du.dept_id
       JOIN gender_master g ON se.gender_id = g.id
       ${where}
-      GROUP BY du.department, se.degree_level, se.year
+      GROUP BY se.dept_id, du.department, se.degree_level, se.year
       ORDER BY du.department, se.degree_level, se.year
     `, params);
 
@@ -48,10 +48,10 @@ exports.getDepartmentExaminationSummary = async (req, res) => {
         SUM(CASE WHEN g.name = 'Female' THEN se.count ELSE 0 END) AS female_count,
         SUM(CASE WHEN g.name = 'Transgender' THEN se.count ELSE 0 END) AS transgender_count
       FROM student_examination se
-      JOIN department_users du ON se.dept_id = du.dept_id
+      JOIN (SELECT dept_id, MAX(department) AS department FROM department_users GROUP BY dept_id) du ON se.dept_id = du.dept_id
       JOIN gender_master g ON se.gender_id = g.id
       ${where}
-      GROUP BY du.department, se.degree_level, se.year, se.result_type
+      GROUP BY se.dept_id, du.department, se.degree_level, se.year, se.result_type
       ORDER BY du.department, se.degree_level, se.year, se.result_type
     `, params);
 

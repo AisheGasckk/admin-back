@@ -5,7 +5,7 @@ const bcrypt = require('bcrypt');
 exports.getAllDepartmentUsers = async (req, res) => {
   try {
     const [rows] = await pool.query(
-      'SELECT id, name, username, email, mobile, department, dept_id, academic_year, degree_level, duration, password, locked, hod FROM department_users'
+      'SELECT id, name, username, email, mobile, department, dept_id, academic_year, degree_level, duration, locked, hod FROM department_users'
     );
     res.json({ success: true, users: rows });
   } catch (error) {
@@ -19,7 +19,7 @@ exports.getDepartmentUserById = async (req, res) => {
   try {
     const { id } = req.params;
     const [rows] = await pool.query(
-      'SELECT id, name, username, email, mobile, department, dept_id, academic_year, password, degree_level, duration, locked, hod FROM department_users WHERE id = ?',
+      'SELECT id, name, username, email, mobile, department, dept_id, academic_year, degree_level, duration, locked, hod FROM department_users WHERE id = ?',
       [id]
     );
     if (rows.length === 0) return res.status(404).json({ success: false, message: 'User not found' });
@@ -249,7 +249,7 @@ exports.getStudentEnrollmentSummary = async (req, res) => {
         SUM(CASE WHEN g.name = 'Female' THEN se.count ELSE 0 END) as female_count,
         SUM(CASE WHEN g.name = 'Transgender' THEN se.count ELSE 0 END) as transgender_count
       FROM student_enrollment se
-      JOIN department_users du ON se.dept_id = du.dept_id
+      JOIN (SELECT dept_id, MAX(department) AS department FROM department_users GROUP BY dept_id) du ON se.dept_id = du.dept_id
       JOIN category_master c ON se.category_id = c.id
       JOIN category_master sc ON se.subcategory_id = sc.id
       JOIN gender_master g ON se.gender_id = g.id
@@ -290,18 +290,20 @@ exports.getStudentEnrollmentSummary = async (req, res) => {
 
 exports.getStudentExaminationSummary = async (req, res) => {
   try {
-    const { department, category, subcategory, year, degree_level } = req.query;
+    const { department, category, subcategory, year, degree_level, academic_year, result_type } = req.query;
     let query = `
-      SELECT 
+      SELECT
         se.degree_level,
         se.year,
+        se.academic_year,
+        se.result_type,
         c.name as category,
         sc.name as subcategory,
         SUM(CASE WHEN g.name = 'Male' THEN se.count ELSE 0 END) as male_count,
         SUM(CASE WHEN g.name = 'Female' THEN se.count ELSE 0 END) as female_count,
         SUM(CASE WHEN g.name = 'Transgender' THEN se.count ELSE 0 END) as transgender_count
       FROM student_examination se
-      JOIN department_users du ON se.dept_id = du.dept_id
+      JOIN (SELECT dept_id, MAX(department) AS department FROM department_users GROUP BY dept_id) du ON se.dept_id = du.dept_id
       JOIN category_master c ON se.category_id = c.id
       JOIN category_master sc ON se.subcategory_id = sc.id
       JOIN gender_master g ON se.gender_id = g.id
@@ -328,7 +330,16 @@ exports.getStudentExaminationSummary = async (req, res) => {
       query += ' AND se.degree_level = ?';
       params.push(degree_level);
     }
-    query += ' GROUP BY se.degree_level, se.year, c.name, sc.name ORDER BY se.degree_level, se.year, c.name, sc.name';
+    if (academic_year) {
+      query += ' AND se.academic_year = ?';
+      params.push(academic_year);
+    }
+    if (result_type) {
+      query += ' AND se.result_type = ?';
+      params.push(result_type);
+    }
+    // Keep result types apart: adding Appeared + Passed Out + Above 60% counts the same students up to 3 times.
+    query += ' GROUP BY se.degree_level, se.year, se.academic_year, se.result_type, c.name, sc.name ORDER BY se.degree_level, se.year, se.academic_year, se.result_type, c.name, sc.name';
     const [rows] = await pool.query(query, params);
     res.json({ success: true, summary: rows });
   } catch (error) {

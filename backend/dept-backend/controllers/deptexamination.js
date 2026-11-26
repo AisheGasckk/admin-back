@@ -1,74 +1,91 @@
 const { pool } = require('../../config/db');
+const { RESULT_TYPES, normalizeRecords, withNamedLock, isFinalSubmissionLocked, sendError, InputError } = require('./countUtils');
 
-// Add examination data
+// Replace one exam cell (all rows matching its key, including legacy duplicates) with one row.
+async function replaceExamCell(connection, r) {
+  await connection.query(
+    `DELETE FROM student_examination
+      WHERE academic_year = ? AND dept_id = ? AND degree_level = ? AND year = ? AND result_type = ?
+        AND category_id = ? AND subcategory_id = ? AND gender_id = ?`,
+    [r.academic_year, r.dept_id, r.degree_level, r.year, r.result_type, r.category_id, r.subcategory_id, r.gender_id]
+  );
+  if (r.count > 0) {
+    await connection.query(
+      `INSERT INTO student_examination
+         (academic_year, dept_id, category_id, subcategory_id, gender_id, count, year, result_type, degree_level, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed')`,
+      [r.academic_year, r.dept_id, r.category_id, r.subcategory_id, r.gender_id, r.count, r.year, r.result_type, r.degree_level]
+    );
+  }
+}
+
+// After writing, check Appeared >= Passed Out >= Above 60% for every cell this request touched.
+// A comparison is only enforced once the other result type has been entered for this year.
+async function assertResultOrder(connection, scope, records) {
+  const [rows] = await connection.query(
+    `SELECT result_type, category_id, subcategory_id, gender_id, SUM(count) AS n
+       FROM student_examination
+      WHERE dept_id = ? AND academic_year = ? AND degree_level = ? AND year = ?
+      GROUP BY result_type, category_id, subcategory_id, gender_id`,
+    [scope.dept_id, scope.academic_year, scope.degree_level, scope.year]
+  );
+  const present = new Set(rows.map(r => r.result_type));
+  const val = (rt, r) => {
+    const hit = rows.find(x => x.result_type === rt && x.category_id === r.category_id && x.subcategory_id === r.subcategory_id && x.gender_id === r.gender_id);
+    return hit ? Number(hit.n) : 0;
+  };
+  const [APP, PASS, A60] = RESULT_TYPES;
+  const problems = [];
+  for (const r of records) {
+    const a = val(APP, r), p = val(PASS, r), s = val(A60, r);
+    if (present.has(APP) && present.has(PASS) && p > a) problems.push({ category_id: r.category_id, subcategory_id: r.subcategory_id, gender_id: r.gender_id, rule: 'Passed Out cannot be more than Appeared', appeared: a, passed: p });
+    if (present.has(PASS) && present.has(A60) && s > p) problems.push({ category_id: r.category_id, subcategory_id: r.subcategory_id, gender_id: r.gender_id, rule: 'Above 60% cannot be more than Passed Out', passed: p, above60: s });
+  }
+  if (problems.length) {
+    throw new InputError(`${problems[0].rule} (${problems.length} field${problems.length > 1 ? 's' : ''} wrong). Please check the numbers.`, 400, { code: 'RESULT_ORDER', problems });
+  }
+}
+
+// Add examination data (first submission of one result type). Submitting the same result
+// type again is refused (it used to INSERT a second copy and double the totals).
 exports.addExaminationData = async (req, res) => {
-  const connection = await pool.getConnection();
+  let connection;
   try {
-    await connection.beginTransaction();
-    const { records } = req.body;
-
-    if (!Array.isArray(records)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid data format'
-      });
-    }
-
-    for (const record of records) {
-      const {
-        academic_year,
-        dept_id,
-        category_id,
-        subcategory_id,
-        gender_id,
-        count,
-        year,
-        result_type,
-        degree_level
-      } = record;
-
-      if (
-        count > 0 &&
-        academic_year &&
-        dept_id &&
-        category_id &&
-        subcategory_id &&
-        gender_id &&
-        year &&
-        result_type &&
-        degree_level
-      ) {
-        await connection.query(
-          `INSERT INTO student_examination 
-           (academic_year, dept_id, category_id, subcategory_id, gender_id, count, year, result_type, degree_level)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [academic_year, dept_id, category_id, subcategory_id, gender_id, count, year, result_type, degree_level]
+    const { records, scope } = normalizeRecords(req.body && req.body.records, { exam: true });
+    connection = await pool.getConnection();
+    await withNamedLock(connection, `exam|${scope.dept_id}|${scope.academic_year}|${scope.degree_level}|${scope.year}`, async () => {
+      await connection.beginTransaction();
+      try {
+        if (await isFinalSubmissionLocked(connection, scope, 'Student Examination')) {
+          throw new InputError('Final submission is locked for this academic year. Ask the Admin to unlock it.', 423);
+        }
+        const [existing] = await connection.query(
+          `SELECT COUNT(*) AS n FROM student_examination
+            WHERE dept_id = ? AND academic_year = ? AND degree_level = ? AND year = ? AND result_type = ?`,
+          [scope.dept_id, scope.academic_year, scope.degree_level, scope.year, scope.result_type]
         );
+        if (Number(existing[0].n) > 0) {
+          throw new InputError(
+            `"${scope.result_type}" for ${scope.year} ${scope.academic_year} (${scope.degree_level}) is already saved. Use Edit to change it.`,
+            409,
+            { code: 'ALREADY_SUBMITTED' }
+          );
+        }
+        for (const r of records) {
+          if (r.count > 0) await replaceExamCell(connection, r);
+        }
+        await assertResultOrder(connection, scope, records);
+        await connection.commit();
+      } catch (e) {
+        await connection.rollback();
+        throw e;
       }
-    }
-
-    await connection.commit();
-    res.json({
-      success: true,
-      message: 'Examination data added successfully'
     });
-    // After successful commit, update year status to 'Completed'
-    if (records && records.length > 0) {
-      const { dept_id, year, academic_year, degree_level } = records[0];
-      await pool.query(
-        'UPDATE student_examination SET status = ? WHERE dept_id = ? AND year = ? AND academic_year = ? AND degree_level = ?',
-        ['Completed', dept_id, year, academic_year, degree_level]
-      );
-    }
+    res.json({ success: true, message: 'Examination data added successfully' });
   } catch (error) {
-    await connection.rollback();
-    res.status(500).json({
-      success: false,
-      message: 'Failed to add examination data',
-      error: error.message
-    });
+    sendError(res, error, 'Failed to add examination data');
   } finally {
-    connection.release();
+    if (connection) connection.release();
   }
 };
 
@@ -126,6 +143,9 @@ exports.updateExaminationStatus = async (req, res) => {
         message: 'dept_id, year, status, academic_year, and degree_level are required'
       });
     }
+    if (!['Completed', 'Incompleted'].includes(status)) {
+      return res.status(400).json({ success: false, message: 'Invalid status value' });
+    }
     await pool.query(
       'UPDATE student_examination SET status = ? WHERE dept_id = ? AND year = ? AND academic_year = ? AND degree_level = ?',
       [status, dept_id, year, academic_year, degree_level]
@@ -140,63 +160,33 @@ exports.updateExaminationStatus = async (req, res) => {
   }
 };
 
-// Update examination data
+// Update examination data. Each record REPLACES its cell: duplicates are collapsed, a new
+// (previously 0) cell is inserted, and 0 removes the cell. (Before, new cells were silently
+// dropped and only the first duplicate row was overwritten with the summed value.)
 exports.updateExaminationData = async (req, res) => {
-  const connection = await pool.getConnection();
+  let connection;
   try {
-    await connection.beginTransaction();
-    const { records } = req.body;
-
-    if (!Array.isArray(records)) {
-      return res.status(400).json({ success: false, message: 'Invalid data format' });
-    }
-
-    for (const record of records) {
-      const {
-        academic_year,
-        dept_id,
-        category_id,
-        subcategory_id,
-        gender_id,
-        count,
-        year,
-        result_type,
-        degree_level
-      } = record;
-
-      // Only update if record exists
-      const [existing] = await connection.query(
-        `SELECT id FROM student_examination 
-         WHERE academic_year = ? AND dept_id = ? AND category_id = ? AND subcategory_id = ? AND gender_id = ? AND year = ? AND result_type = ? AND degree_level = ?`,
-        [academic_year, dept_id, category_id, subcategory_id, gender_id, year, result_type, degree_level]
-      );
-
-      if (existing.length > 0) {
-        // Update existing record
-        await connection.query(
-          `UPDATE student_examination SET count = ? 
-           WHERE id = ?`,
-          [count, existing[0].id]
-        );
+    const { records, scope } = normalizeRecords(req.body && req.body.records, { exam: true });
+    connection = await pool.getConnection();
+    await withNamedLock(connection, `exam|${scope.dept_id}|${scope.academic_year}|${scope.degree_level}|${scope.year}`, async () => {
+      await connection.beginTransaction();
+      try {
+        if (await isFinalSubmissionLocked(connection, scope, 'Student Examination')) {
+          throw new InputError('Final submission is locked for this academic year. Ask the Admin to unlock it.', 423);
+        }
+        for (const r of records) await replaceExamCell(connection, r);
+        await assertResultOrder(connection, scope, records);
+        await connection.commit();
+      } catch (e) {
+        await connection.rollback();
+        throw e;
       }
-      // Do NOT insert new record if not exists during update
-    }
-
-    await connection.commit();
+    });
     res.json({ success: true, message: 'Examination data updated successfully' });
-    // After successful update, update year status to 'Completed'
-    if (records && records.length > 0) {
-      const { dept_id, year, academic_year, degree_level } = records[0];
-      await pool.query(
-        'UPDATE student_examination SET status = ? WHERE dept_id = ? AND year = ? AND academic_year = ? AND degree_level = ?',
-        ['Completed', dept_id, year, academic_year, degree_level]
-      );
-    }
   } catch (error) {
-    await connection.rollback();
-    res.status(500).json({ success: false, message: 'Failed to update examination data', error: error.message });
+    sendError(res, error, 'Failed to update examination data');
   } finally {
-    connection.release();
+    if (connection) connection.release();
   }
 };
 
@@ -206,6 +196,9 @@ exports.submitExaminationDeclaration = async (req, res) => {
     const { dept_id, name, department, year, type, hod, degree_level, academic_year } = req.body;
     if (!dept_id || !name || !department || !year || !type || !hod || !degree_level || !academic_year) {
       return res.status(400).json({ success: false, message: 'All fields are required' });
+    }
+    if (await isFinalSubmissionLocked(pool, { dept_id, academic_year, degree_level }, type)) {
+      return res.status(423).json({ success: false, message: 'Final submission is already locked. Ask the Admin to unlock it.' });
     }
     // Delete previous submission for this dept/year/type/degree_level/academic_year
     await pool.query(
@@ -271,17 +264,20 @@ exports.getExaminationYearStatuses = async (req, res) => {
     if (!deptId || !degree_level || !academic_year) {
       return res.status(400).json({ success: false, message: 'Missing parameters' });
     }
+    // A year is Completed only when all three result types have been entered
+    // (before, one result type was enough).
     const [rows] = await pool.query(
-      `SELECT year, status FROM student_examination WHERE dept_id = ? AND degree_level = ? AND academic_year = ?`,
-      [deptId, degree_level, academic_year]
+      `SELECT year, COUNT(DISTINCT result_type) AS types
+         FROM student_examination
+        WHERE dept_id = ? AND degree_level = ? AND academic_year = ? AND result_type IN (?)
+        GROUP BY year`,
+      [deptId, degree_level, academic_year, RESULT_TYPES]
     );
-    const statusMap = {};
-    rows.forEach(r => {
-      statusMap[r.year] = r.status;
-    });
+    const typesByYear = {};
+    rows.forEach(r => { typesByYear[r.year] = Number(r.types); });
     const result = yearSlots.map(year => ({
       year,
-      status: statusMap[year] === 'Completed' ? 'Completed' : 'Incompleted'
+      status: typesByYear[year] === RESULT_TYPES.length ? 'Completed' : 'Incompleted'
     }));
     res.json({ success: true, statuses: result });
   } catch (error) {

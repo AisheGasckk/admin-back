@@ -167,7 +167,7 @@ exports.officeLogin = async (req, res) => {
       return res.status(401).json({ success: false, message: 'Invalid username or password' });
     }
     const token = jwt.sign(
-      { id: user.id, username: user.username, office_id: user.office_id },
+      { id: user.id, username: user.username, office_id: user.office_id, role: 'office' },
       process.env.JWT_SECRET,
       { expiresIn: '24h' }
     );

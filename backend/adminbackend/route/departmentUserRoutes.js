@@ -1,23 +1,24 @@
 const express = require('express');
 const router = express.Router();
+const { authenticate, requireRole } = require('../../middleware/auth');
 const departmentUserController = require('../adminController/departmentUserController');
 const { pool } = require('../../config/db');
 
 // Department user management routes
-router.get('/', departmentUserController.getAllDepartmentUsers); // Fetch all department users
-router.get('/:id', departmentUserController.getDepartmentUserById); // Fetch a department user by ID
-router.post('/', departmentUserController.addDepartmentUser); // Create department user
-router.put('/:id', departmentUserController.updateDepartmentUser); // Update an existing department user
-router.delete('/:id', departmentUserController.deleteDepartmentUser); // Delete a department user
-router.patch('/:id/lock', departmentUserController.toggleLockDepartmentUser); // Lock or unlock a department user
-router.get('/distinct/years', departmentUserController.getDistinctAcademicYears); // Get distinct academic years
-router.get('/student-enrollment/summary', departmentUserController.getStudentEnrollmentSummary); // Get student enrollment summary
-router.get('/student-examination/summary', departmentUserController.getStudentExaminationSummary); // Get student examination summary
-router.get('/details/:deptId', departmentUserController.getDepartmentUserDetails); // Get details of a specific department user
+router.get('/', requireRole('staff'), departmentUserController.getAllDepartmentUsers); // Fetch all department users
+router.get('/:id', requireRole('staff'), departmentUserController.getDepartmentUserById); // Fetch a department user by ID
+router.post('/', requireRole('staff'), departmentUserController.addDepartmentUser); // Create department user
+router.put('/:id', requireRole('staff'), departmentUserController.updateDepartmentUser); // Update an existing department user
+router.delete('/:id', requireRole('staff'), departmentUserController.deleteDepartmentUser); // Delete a department user
+router.patch('/:id/lock', requireRole('staff'), departmentUserController.toggleLockDepartmentUser); // Lock or unlock a department user
+router.get('/distinct/years', requireRole('staff'), departmentUserController.getDistinctAcademicYears); // Get distinct academic years
+router.get('/student-enrollment/summary', requireRole('staff'), departmentUserController.getStudentEnrollmentSummary); // Get student enrollment summary
+router.get('/student-examination/summary', requireRole('staff'), departmentUserController.getStudentExaminationSummary); // Get student examination summary
+router.get('/details/:deptId', requireRole('staff'), departmentUserController.getDepartmentUserDetails); // Get details of a specific department user
 
 // ADD THESE MISSING ROUTES:
 // Get academic year for a department
-router.get('/academic-year/:deptId', async (req, res) => {
+router.get('/academic-year/:deptId', authenticate, async (req, res) => {
   try {
     const { deptId } = req.params;
     const [rows] = await pool.query(
@@ -36,7 +37,7 @@ router.get('/academic-year/:deptId', async (req, res) => {
 });
 
 // Get HOD name for a department
-router.get('/hod/:deptId', async (req, res) => {
+router.get('/hod/:deptId', authenticate, async (req, res) => {
   try {
     const { deptId } = req.params;
     if (!deptId) {
@@ -59,7 +60,7 @@ router.get('/hod/:deptId', async (req, res) => {
 });
 
 // Get degree levels for a department
-router.get('/degree-levels/:deptId', async (req, res) => {
+router.get('/degree-levels/:deptId', authenticate, async (req, res) => {
   try {
     const { deptId } = req.params;
     if (!deptId) {
