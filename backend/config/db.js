@@ -16,7 +16,7 @@ const pool = mysql.createPool({
   waitForConnections: true,
   connectionLimit: 10,
   queueLimit: 0,
-  connectTimeout: 60000,
+  connectTimeout: 10000,
   acquireTimeout: 60000,
   timeout: 60000,
   // Force IPv4

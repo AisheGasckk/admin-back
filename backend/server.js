@@ -133,16 +133,13 @@ app.use((err, req, res, next) => {
 const PORT = process.env.PORT || 5000;
 
 // Start server
-const startServer = async () => {
-  try {
-    await testConnection();
-    app.listen(PORT, () => {
-      console.log(`Server running on port ${PORT}`);
-    });
-  } catch (err) {
-    console.error('Failed to start server:', err);
-    process.exit(1);
-  }
+const startServer = () => {
+  // Bind the port immediately so Render sees the service as up;
+  // check the database in the background instead of blocking startup.
+  app.listen(PORT, () => {
+    console.log(`Server running on port ${PORT}`);
+    testConnection().catch(err => console.error('DB check failed:', err));
+  });
 };
 
 startServer();
