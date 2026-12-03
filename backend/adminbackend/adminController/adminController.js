@@ -1,4 +1,4 @@
-const { pool } = require('../../config/db');
+const { pool, transaction } = require('../../config/db');
 const bcrypt = require('bcrypt');
 
 // Fetch all admins (include password)
@@ -96,14 +96,27 @@ exports.updateAcademicYearForAll = async (req, res) => {
     if (!newAcademicYear) {
       return res.status(400).json({ success: false, message: 'New academic year is required' });
     }
-    await pool.query('UPDATE department_users SET academic_year = ?', [newAcademicYear]);
-    await pool.query('UPDATE office_users SET academic_year = ?', [newAcademicYear]);
-    // Also update admin table so frontend shows the new year immediately
-    await pool.query('UPDATE admin SET academic_year = ?', [newAcademicYear]);
+    // All three groups move to the new year together, or none of them do (one all-or-nothing
+    // transaction). Before, a failure halfway could leave departments on the new year while the
+    // office and admin/principal stayed on the old one.
+    await transaction({
+      lock: 'academic-year-update',
+      steps: [
+        { sql: 'UPDATE department_users SET academic_year = ?', params: [newAcademicYear] },
+        { sql: 'UPDATE office_users SET academic_year = ?', params: [newAcademicYear] },
+        // Also update admin table so frontend shows the new year immediately
+        { sql: 'UPDATE admin SET academic_year = ?', params: [newAcademicYear] },
+      ],
+      onLockBusy: () => Object.assign(new Error('busy'), { busy: true }),
+    });
 
     res.json({ success: true, message: 'Academic year updated for all users' });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to update academic year', error: error.message });
+    if (error.busy) {
+      return res.status(409).json({ success: false, message: 'The academic year is already being updated. Please wait and try again.' });
+    }
+    console.error('updateAcademicYearForAll error:', error);
+    res.status(500).json({ success: false, message: 'Failed to update academic year. Nothing was changed.' });
   }
 };
 
