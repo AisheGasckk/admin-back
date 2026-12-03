@@ -69,26 +69,29 @@ function normalizeRecords(records, { exam = false } = {}) {
   return { records: out, scope: head };
 }
 
-// Serialize writes for one dept/year so double clicks or two tabs cannot interleave.
-async function withNamedLock(connection, name, fn) {
-  const [[{ got }]] = await connection.query('SELECT GET_LOCK(?, 15) AS got', [name.slice(0, 64)]);
-  if (got !== 1) throw new InputError('Another save for this year is in progress. Please try again.', 409);
-  try {
-    return await fn();
-  } finally {
-    await connection.query('SELECT RELEASE_LOCK(?)', [name.slice(0, 64)]).catch(() => {});
-  }
-}
+// Saves for one dept/year run under a named lock (see transaction() in config/db), so double
+// clicks or two tabs cannot interleave. When the lock is busy this error is returned.
+const lockBusyError = () => new InputError('Another save for this year is in progress. Please try again.', 409);
 
 // Final submission lock (set by the declaration). Year strings in submitted_data vary
 // ("I Year, II Year, III Year" / "III Year"), so match on dept + type + degree + academic year.
-async function isFinalSubmissionLocked(connection, { dept_id, academic_year, degree_level }, type) {
-  const [rows] = await connection.query(
-    `SELECT 1 FROM submitted_data
+const FINAL_LOCK_SQL = `SELECT 1 FROM submitted_data
       WHERE dept_id = ? AND type = ? AND degree_level = ? AND academic_year = ? AND locked = 1
-      LIMIT 1`,
-    [dept_id, type, degree_level, academic_year]
-  );
+      LIMIT 1`;
+
+// Transaction step: the save fails with 423 if Final Submission is locked.
+function finalLockStep({ dept_id, academic_year, degree_level }, type) {
+  return {
+    sql: FINAL_LOCK_SQL,
+    params: [dept_id, type, degree_level, academic_year],
+    expectEmpty: true,
+    onFail: () => new InputError('Final submission is locked for this academic year. Ask the Admin to unlock it.', 423),
+  };
+}
+
+// Same check outside a transaction (used by the declaration endpoints). `db` = pool.
+async function isFinalSubmissionLocked(db, { dept_id, academic_year, degree_level }, type) {
+  const [rows] = await db.query(FINAL_LOCK_SQL, [dept_id, type, degree_level, academic_year]);
   return rows.length > 0;
 }
 
@@ -105,7 +108,8 @@ module.exports = {
   InputError,
   parseCount,
   normalizeRecords,
-  withNamedLock,
+  lockBusyError,
+  finalLockStep,
   isFinalSubmissionLocked,
   sendError,
 };

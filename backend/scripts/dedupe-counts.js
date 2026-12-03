@@ -7,7 +7,11 @@
  * i.e. doubled (or tripled) counts. This script keeps the NEWEST row of each cell (the
  * highest id = the last thing the department submitted) and deletes the older copies.
  *
- * Usage (from the backend folder, with the same DB_* variables the server uses):
+ * Works in both DB modes (same settings as the server):
+ *   DB_MODE=direct  + DB_HOST / DB_PORT / DB_USER / DB_PASS / DB_NAME
+ *   DB_MODE=bridge  + BRIDGE_URL / BRIDGE_SECRET   (through the Hostinger bridge)
+ *
+ * Usage (from the backend folder):
  *   node scripts/dedupe-counts.js            -> DRY RUN: only prints what would change
  *   node scripts/dedupe-counts.js --apply    -> backs up the affected rows to a JSON file, then deletes the old copies
  *
@@ -15,8 +19,8 @@
  */
 const fs = require('fs');
 const path = require('path');
-const mysql = require('mysql2/promise');
 try { require('dotenv').config({ path: path.join(__dirname, '..', '.env') }); } catch (e) { /* optional */ }
+const { pool, transaction, close, DB_MODE } = require('../config/db');
 
 const APPLY = process.argv.includes('--apply');
 
@@ -26,21 +30,14 @@ const TABLES = [
 ];
 
 (async () => {
-  const conn = await mysql.createConnection({
-    host: process.env.DB_HOST,
-    port: parseInt(process.env.DB_PORT, 10) || 3306,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASS,
-    database: process.env.DB_NAME,
-    ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
-  });
-  console.log(`Connected to ${process.env.DB_HOST}/${process.env.DB_NAME}  mode: ${APPLY ? 'APPLY' : 'DRY RUN (no changes)'}\n`);
+  const target = DB_MODE === 'bridge' ? `bridge ${process.env.BRIDGE_URL}` : `${process.env.DB_HOST}/${process.env.DB_NAME}`;
+  console.log(`Connected to ${target}  mode: ${APPLY ? 'APPLY' : 'DRY RUN (no changes)'}\n`);
 
   const backup = {};
   let totalDelete = 0;
   for (const { table, key } of TABLES) {
     const k = key.join(', ');
-    const [groups] = await conn.query(
+    const [groups] = await pool.query(
       `SELECT ${k}, COUNT(*) AS copies, MAX(id) AS keep_id, SUM(count) AS shown_now,
               CAST(SUBSTRING_INDEX(GROUP_CONCAT(count ORDER BY id DESC), ',', 1) AS UNSIGNED) AS after_fix
          FROM ${table}
@@ -65,7 +62,7 @@ const TABLES = [
     }
 
     if (groups.length) {
-      const [rows] = await conn.query(
+      const [rows] = await pool.query(
         `SELECT t.* FROM ${table} t
            JOIN (SELECT ${k} FROM ${table} GROUP BY ${k} HAVING COUNT(*) > 1) d
              ON ${key.map(c => `t.${c} <=> d.${c}`).join(' AND ')}
@@ -77,40 +74,40 @@ const TABLES = [
 
   if (!totalDelete) {
     console.log('\nNo duplicates found. Nothing to do.');
-    await conn.end();
-    return;
+    { process.exitCode = 0; await close(); return; }
   }
   if (!APPLY) {
     console.log(`\nDRY RUN: ${totalDelete} old duplicate row(s) WOULD be deleted (newest copy of each cell is kept).`);
     console.log('Run again with --apply to do it (a backup JSON of the affected rows is written first).');
-    await conn.end();
-    return;
+    { process.exitCode = 0; await close(); return; }
   }
 
   const file = path.join(__dirname, `dedupe-backup-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
   fs.writeFileSync(file, JSON.stringify(backup, null, 2));
   console.log(`\nBackup of all affected rows written to ${file}`);
 
-  await conn.beginTransaction();
   try {
-    let deleted = 0;
-    for (const { table, key } of TABLES) {
-      const k = key.join(', ');
-      const [r] = await conn.query(
-        `DELETE t FROM ${table} t
+    // both deletes in ONE all-or-nothing transaction
+    const results = await transaction({
+      steps: TABLES.map(({ table, key }) => {
+        const k = key.join(', ');
+        return {
+          sql: `DELETE t FROM ${table} t
            JOIN (SELECT ${k}, MAX(id) AS keep_id FROM ${table} GROUP BY ${k} HAVING COUNT(*) > 1) d
              ON ${key.map(c => `t.${c} <=> d.${c}`).join(' AND ')}
-          WHERE t.id < d.keep_id`
-      );
-      console.log(`${table}: deleted ${r.affectedRows} old duplicate row(s)`);
+          WHERE t.id < d.keep_id`,
+        };
+      }),
+    });
+    let deleted = 0;
+    results.forEach((r, i) => {
+      console.log(`${TABLES[i].table}: deleted ${r.affectedRows} old duplicate row(s)`);
       deleted += r.affectedRows;
-    }
-    await conn.commit();
+    });
     console.log(`\nDone. ${deleted} row(s) removed.`);
+    { process.exitCode = 0; await close(); return; }
   } catch (e) {
-    await conn.rollback();
     console.error('Cleanup failed, nothing was changed:', e.message);
-    process.exitCode = 1;
+    { process.exitCode = 1; await close(); return; }
   }
-  await conn.end();
-})().catch(e => { console.error(e.message); process.exit(1); });
+})().catch(async e => { console.error(e.message); process.exitCode = 1; await close().catch(() => {}); });

@@ -1,4 +1,4 @@
-const { pool } = require('../../config/db');
+const { pool, transaction } = require('../../config/db');
 
 /**
  * Controller for officedept_data table
@@ -21,49 +21,43 @@ exports.getOfficeUserAcademicYear = async (req, res) => {
 };
 
 exports.createOfficeDeptData = async (req, res) => {
-  const connection = await pool.getConnection();
   try {
-    await connection.beginTransaction();
     const { records } = req.body;
     if (!Array.isArray(records) || records.length === 0) {
       return res.status(400).json({ success: false, message: 'Empty records' });
     }
-
-    // delete existing entries for same key to avoid duplicates
+    // delete existing entries for same key to avoid duplicates, then insert — all in ONE
+    // all-or-nothing transaction (works the same in direct and bridge mode)
     const sample = records[0];
-    await connection.query(
-      `DELETE FROM officedept_data WHERE academic_year = ? AND department = ? AND degree_level = ? AND year = ?`,
-      [sample.academic_year, sample.department, sample.degree_level, sample.year]
-    );
-
-    for (const r of records) {
-      // Insert without referencing created_at column (some DBs don't have that column)
-      await connection.query(
-        `INSERT INTO officedept_data
+    await transaction({
+      steps: [
+        {
+          sql: `DELETE FROM officedept_data WHERE academic_year = ? AND department = ? AND degree_level = ? AND year = ?`,
+          params: [sample.academic_year, sample.department, sample.degree_level, sample.year],
+        },
+        // Insert without referencing created_at column (some DBs don't have that column)
+        ...records.map(r => ({
+          sql: `INSERT INTO officedept_data
          (academic_year, department, degree_level, year, category_id, subcategory_id, gender_id, count, status)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          r.academic_year,
-          r.department,
-          r.degree_level,
-          r.year,
-          r.category_id || null,
-          r.subcategory_id || null,
-          r.gender_id || null,
-          r.count || 0,
-          r.status || 'Incompleted'
-        ]
-      );
-    }
-
-    await connection.commit();
+          params: [
+            r.academic_year,
+            r.department,
+            r.degree_level,
+            r.year,
+            r.category_id || null,
+            r.subcategory_id || null,
+            r.gender_id || null,
+            r.count || 0,
+            r.status || 'Incompleted'
+          ],
+        })),
+      ],
+    });
     res.json({ success: true, message: 'Office department data saved' });
   } catch (err) {
-    await connection.rollback();
     console.error('createOfficeDeptData error', err);
-    res.status(500).json({ success: false, message: 'Failed to save officedept_data', error: err.message });
-  } finally {
-    connection.release();
+    res.status(500).json({ success: false, message: 'Failed to save officedept_data' });
   }
 };
 
@@ -91,32 +85,24 @@ exports.getOfficeDeptData = async (req, res) => {
 };
 
 exports.updateOfficeDeptData = async (req, res) => {
-  const connection = await pool.getConnection();
   try {
-    await connection.beginTransaction();
     const { records } = req.body;
     if (!Array.isArray(records)) return res.status(400).json({ success: false, message: 'Invalid data' });
-
-    for (const r of records) {
-      if (r.id) {
-        // Update without updated_at column if it doesn't exist
-        await connection.query(
-          `UPDATE officedept_data SET count = ?, status = ? WHERE id = ?`,
-          [r.count || 0, r.status || 'Incompleted', r.id]
-        );
-      } else {
-        console.warn('Skipping record without id in update:', r);
-      }
+    const withId = records.filter(r => r.id);
+    if (withId.length !== records.length) console.warn('Skipping', records.length - withId.length, 'record(s) without id in update');
+    if (withId.length) {
+      // Update without updated_at column if it doesn't exist
+      await transaction({
+        steps: withId.map(r => ({
+          sql: `UPDATE officedept_data SET count = ?, status = ? WHERE id = ?`,
+          params: [r.count || 0, r.status || 'Incompleted', r.id],
+        })),
+      });
     }
-
-    await connection.commit();
     res.json({ success: true, message: 'Office dept data updated' });
   } catch (err) {
-    await connection.rollback();
     console.error('updateOfficeDeptData error', err);
-    res.status(500).json({ success: false, message: 'Failed to update officedept_data', error: err.message });
-  } finally {
-    connection.release();
+    res.status(500).json({ success: false, message: 'Failed to update officedept_data' });
   }
 };
 

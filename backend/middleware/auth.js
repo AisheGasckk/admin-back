@@ -87,7 +87,10 @@ function requireDeptAccess(getDeptIds) {
       return res.status(403).json({ success: false, message: 'You do not have permission for this action' });
     }
     const ids = (getDeptIds(req) || []).filter(v => v !== undefined && v !== null && v !== '');
-    if (!ids.length || ids.some(d => String(d) !== String(who.dept_id))) {
+    if (!ids.length) {
+      return res.status(400).json({ success: false, message: 'No records sent' });
+    }
+    if (ids.some(d => String(d) !== String(who.dept_id))) {
       return res.status(403).json({ success: false, message: 'You can only change your own department\'s data' });
     }
     next();

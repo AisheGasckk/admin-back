@@ -33,94 +33,79 @@ const createTransporter = () => {
   });
 };
 
-const { normalizeRecords, withNamedLock, isFinalSubmissionLocked, sendError, InputError } = require('./countUtils');
+const { transaction } = require('../../config/db');
+const { normalizeRecords, lockBusyError, finalLockStep, isFinalSubmissionLocked, sendError, InputError } = require('./countUtils');
 
-// Replace one cell (all rows that match its key, including legacy duplicates) with a single row.
-async function replaceEnrollmentCell(connection, r) {
-  await connection.query(
-    `DELETE FROM student_enrollment
+// Steps that replace one cell (all rows that match its key, including legacy duplicates)
+// with a single row; a count of 0 just removes the cell.
+function replaceEnrollmentCellSteps(r) {
+  const steps = [{
+    sql: `DELETE FROM student_enrollment
       WHERE academic_year = ? AND dept_id = ? AND degree_level = ? AND year = ?
         AND category_id = ? AND subcategory_id = ? AND gender_id = ?`,
-    [r.academic_year, r.dept_id, r.degree_level, r.year, r.category_id, r.subcategory_id, r.gender_id]
-  );
+    params: [r.academic_year, r.dept_id, r.degree_level, r.year, r.category_id, r.subcategory_id, r.gender_id],
+  }];
   if (r.count > 0) {
-    await connection.query(
-      `INSERT INTO student_enrollment
+    steps.push({
+      sql: `INSERT INTO student_enrollment
          (academic_year, dept_id, category_id, subcategory_id, gender_id, count, year, degree_level, status)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Completed')`,
-      [r.academic_year, r.dept_id, r.category_id, r.subcategory_id, r.gender_id, r.count, r.year, r.degree_level]
-    );
+      params: [r.academic_year, r.dept_id, r.category_id, r.subcategory_id, r.gender_id, r.count, r.year, r.degree_level],
+    });
   }
+  return steps;
 }
+
+const enrollmentLock = s => `enr|${s.dept_id}|${s.academic_year}|${s.degree_level}|${s.year}`;
 
 // Add enrollment data (first submission of one year). A year can be submitted only once;
 // later changes must go through Edit (updateEnrollmentData). Submitting again used to
 // INSERT a second copy of every row and double all totals.
+// The whole save is ONE all-or-nothing transaction (works the same in direct and bridge mode).
 exports.addEnrollmentData = async (req, res) => {
-  let connection;
   try {
     const { records, scope } = normalizeRecords(req.body && req.body.records);
-    connection = await pool.getConnection();
-    await withNamedLock(connection, `enr|${scope.dept_id}|${scope.academic_year}|${scope.degree_level}|${scope.year}`, async () => {
-      await connection.beginTransaction();
-      try {
-        if (await isFinalSubmissionLocked(connection, scope, 'Student Enrollment')) {
-          throw new InputError('Final submission is locked for this academic year. Ask the Admin to unlock it.', 423);
-        }
-        const [existing] = await connection.query(
-          `SELECT COUNT(*) AS n FROM student_enrollment
-            WHERE dept_id = ? AND academic_year = ? AND degree_level = ? AND year = ?`,
-          [scope.dept_id, scope.academic_year, scope.degree_level, scope.year]
-        );
-        if (Number(existing[0].n) > 0) {
-          throw new InputError(
+    await transaction({
+      lock: enrollmentLock(scope),
+      onLockBusy: lockBusyError,
+      steps: [
+        finalLockStep(scope, 'Student Enrollment'),
+        {
+          sql: `SELECT 1 FROM student_enrollment
+            WHERE dept_id = ? AND academic_year = ? AND degree_level = ? AND year = ? LIMIT 1`,
+          params: [scope.dept_id, scope.academic_year, scope.degree_level, scope.year],
+          expectEmpty: true,
+          onFail: () => new InputError(
             `${scope.year} enrollment for ${scope.academic_year} (${scope.degree_level}) is already saved. Use Edit to change it.`,
             409,
             { code: 'ALREADY_SUBMITTED' }
-          );
-        }
-        for (const r of records) {
-          if (r.count > 0) await replaceEnrollmentCell(connection, r);
-        }
-        await connection.commit();
-      } catch (e) {
-        await connection.rollback();
-        throw e;
-      }
+          ),
+        },
+        ...records.filter(r => r.count > 0).flatMap(replaceEnrollmentCellSteps),
+      ],
     });
     res.json({ success: true, message: 'Enrollment data added successfully' });
   } catch (error) {
     sendError(res, error, 'Failed to add enrollment data');
-  } finally {
-    if (connection) connection.release();
   }
 };
 
 // Update student enrollment data. Each record REPLACES its cell (all matching rows),
 // so legacy duplicate rows are collapsed and a count of 0 removes the cell.
 exports.updateEnrollmentData = async (req, res) => {
-  let connection;
   try {
     const { records, scope } = normalizeRecords(req.body && req.body.records);
-    connection = await pool.getConnection();
-    await withNamedLock(connection, `enr|${scope.dept_id}|${scope.academic_year}|${scope.degree_level}|${scope.year}`, async () => {
-      await connection.beginTransaction();
-      try {
-        if (await isFinalSubmissionLocked(connection, scope, 'Student Enrollment')) {
-          throw new InputError('Final submission is locked for this academic year. Ask the Admin to unlock it.', 423);
-        }
-        for (const r of records) await replaceEnrollmentCell(connection, r);
-        await connection.commit();
-      } catch (e) {
-        await connection.rollback();
-        throw e;
-      }
+    await transaction({
+      lock: enrollmentLock(scope),
+      onLockBusy: lockBusyError,
+      steps: [
+        finalLockStep(scope, 'Student Enrollment'),
+        ...records.flatMap(replaceEnrollmentCellSteps),
+      ],
     });
     res.json({ success: true, message: 'Enrollment data updated successfully' });
   } catch (error) {
     sendError(res, error, 'Failed to update enrollment data');
-  } finally {
-    if (connection) connection.release();
   }
 };
 

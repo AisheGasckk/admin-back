@@ -1,91 +1,98 @@
-const { pool } = require('../../config/db');
-const { RESULT_TYPES, normalizeRecords, withNamedLock, isFinalSubmissionLocked, sendError, InputError } = require('./countUtils');
+const { pool, transaction } = require('../../config/db');
+const { RESULT_TYPES, normalizeRecords, lockBusyError, finalLockStep, isFinalSubmissionLocked, sendError, InputError } = require('./countUtils');
 
-// Replace one exam cell (all rows matching its key, including legacy duplicates) with one row.
-async function replaceExamCell(connection, r) {
-  await connection.query(
-    `DELETE FROM student_examination
+// Steps that replace one exam cell (all rows matching its key, including legacy duplicates) with one row.
+function replaceExamCellSteps(r) {
+  const steps = [{
+    sql: `DELETE FROM student_examination
       WHERE academic_year = ? AND dept_id = ? AND degree_level = ? AND year = ? AND result_type = ?
         AND category_id = ? AND subcategory_id = ? AND gender_id = ?`,
-    [r.academic_year, r.dept_id, r.degree_level, r.year, r.result_type, r.category_id, r.subcategory_id, r.gender_id]
-  );
+    params: [r.academic_year, r.dept_id, r.degree_level, r.year, r.result_type, r.category_id, r.subcategory_id, r.gender_id],
+  }];
   if (r.count > 0) {
-    await connection.query(
-      `INSERT INTO student_examination
+    steps.push({
+      sql: `INSERT INTO student_examination
          (academic_year, dept_id, category_id, subcategory_id, gender_id, count, year, result_type, degree_level, status)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed')`,
-      [r.academic_year, r.dept_id, r.category_id, r.subcategory_id, r.gender_id, r.count, r.year, r.result_type, r.degree_level]
-    );
+      params: [r.academic_year, r.dept_id, r.category_id, r.subcategory_id, r.gender_id, r.count, r.year, r.result_type, r.degree_level],
+    });
   }
+  return steps;
 }
 
-// After writing, check Appeared >= Passed Out >= Above 60% for every cell this request touched.
-// A comparison is only enforced once the other result type has been entered for this year.
-async function assertResultOrder(connection, scope, records) {
-  const [rows] = await connection.query(
-    `SELECT result_type, category_id, subcategory_id, gender_id, SUM(count) AS n
-       FROM student_examination
-      WHERE dept_id = ? AND academic_year = ? AND degree_level = ? AND year = ?
-      GROUP BY result_type, category_id, subcategory_id, gender_id`,
-    [scope.dept_id, scope.academic_year, scope.degree_level, scope.year]
-  );
-  const present = new Set(rows.map(r => r.result_type));
-  const val = (rt, r) => {
-    const hit = rows.find(x => x.result_type === rt && x.category_id === r.category_id && x.subcategory_id === r.subcategory_id && x.gender_id === r.gender_id);
-    return hit ? Number(hit.n) : 0;
-  };
+const examLock = s => `exam|${s.dept_id}|${s.academic_year}|${s.degree_level}|${s.year}`;
+
+// Last step of every exam save: Appeared >= Passed Out >= Above 60% for every cell this request
+// touched (checked AFTER the writes, inside the same transaction). A comparison is only enforced
+// once the other result type has been entered for this year. Any row returned = a wrong cell.
+function resultOrderStep(scope, records) {
   const [APP, PASS, A60] = RESULT_TYPES;
-  const problems = [];
-  for (const r of records) {
-    const a = val(APP, r), p = val(PASS, r), s = val(A60, r);
-    if (present.has(APP) && present.has(PASS) && p > a) problems.push({ category_id: r.category_id, subcategory_id: r.subcategory_id, gender_id: r.gender_id, rule: 'Passed Out cannot be more than Appeared', appeared: a, passed: p });
-    if (present.has(PASS) && present.has(A60) && s > p) problems.push({ category_id: r.category_id, subcategory_id: r.subcategory_id, gender_id: r.gender_id, rule: 'Above 60% cannot be more than Passed Out', passed: p, above60: s });
-  }
-  if (problems.length) {
-    throw new InputError(`${problems[0].rule} (${problems.length} field${problems.length > 1 ? 's' : ''} wrong). Please check the numbers.`, 400, { code: 'RESULT_ORDER', problems });
-  }
+  return {
+    sql: `SELECT e.category_id, e.subcategory_id, e.gender_id,
+             SUM(CASE WHEN e.result_type = ? THEN e.count ELSE 0 END) AS appeared,
+             SUM(CASE WHEN e.result_type = ? THEN e.count ELSE 0 END) AS passed,
+             SUM(CASE WHEN e.result_type = ? THEN e.count ELSE 0 END) AS above60,
+             MAX(f.has_app) AS has_app, MAX(f.has_pass) AS has_pass, MAX(f.has_a60) AS has_a60
+        FROM student_examination e
+        JOIN (SELECT MAX(result_type = ?) AS has_app, MAX(result_type = ?) AS has_pass, MAX(result_type = ?) AS has_a60
+                FROM student_examination
+               WHERE dept_id = ? AND academic_year = ? AND degree_level = ? AND year = ?) f
+       WHERE e.dept_id = ? AND e.academic_year = ? AND e.degree_level = ? AND e.year = ?
+         AND (e.category_id, e.subcategory_id, e.gender_id) IN (?)
+       GROUP BY e.category_id, e.subcategory_id, e.gender_id
+      HAVING (MAX(f.has_app) = 1 AND MAX(f.has_pass) = 1 AND passed > appeared)
+          OR (MAX(f.has_pass) = 1 AND MAX(f.has_a60) = 1 AND above60 > passed)`,
+    params: [
+      APP, PASS, A60,
+      APP, PASS, A60,
+      scope.dept_id, scope.academic_year, scope.degree_level, scope.year,
+      scope.dept_id, scope.academic_year, scope.degree_level, scope.year,
+      records.map(r => [r.category_id, r.subcategory_id, r.gender_id]),
+    ],
+    expectEmpty: true,
+    onFail: rows => {
+      const problems = [];
+      for (const r of rows) {
+        const cell = { category_id: Number(r.category_id), subcategory_id: Number(r.subcategory_id), gender_id: Number(r.gender_id) };
+        const a = Number(r.appeared), p = Number(r.passed), s = Number(r.above60);
+        if (Number(r.has_app) === 1 && Number(r.has_pass) === 1 && p > a) problems.push({ ...cell, rule: 'Passed Out cannot be more than Appeared', appeared: a, passed: p });
+        if (Number(r.has_pass) === 1 && Number(r.has_a60) === 1 && s > p) problems.push({ ...cell, rule: 'Above 60% cannot be more than Passed Out', passed: p, above60: s });
+      }
+      const first = problems[0] || { rule: 'Result numbers are not in order' };
+      return new InputError(`${first.rule} (${problems.length} field${problems.length > 1 ? 's' : ''} wrong). Please check the numbers.`, 400, { code: 'RESULT_ORDER', problems });
+    },
+  };
 }
 
 // Add examination data (first submission of one result type). Submitting the same result
 // type again is refused (it used to INSERT a second copy and double the totals).
+// The whole save is ONE all-or-nothing transaction (works the same in direct and bridge mode).
 exports.addExaminationData = async (req, res) => {
-  let connection;
   try {
     const { records, scope } = normalizeRecords(req.body && req.body.records, { exam: true });
-    connection = await pool.getConnection();
-    await withNamedLock(connection, `exam|${scope.dept_id}|${scope.academic_year}|${scope.degree_level}|${scope.year}`, async () => {
-      await connection.beginTransaction();
-      try {
-        if (await isFinalSubmissionLocked(connection, scope, 'Student Examination')) {
-          throw new InputError('Final submission is locked for this academic year. Ask the Admin to unlock it.', 423);
-        }
-        const [existing] = await connection.query(
-          `SELECT COUNT(*) AS n FROM student_examination
-            WHERE dept_id = ? AND academic_year = ? AND degree_level = ? AND year = ? AND result_type = ?`,
-          [scope.dept_id, scope.academic_year, scope.degree_level, scope.year, scope.result_type]
-        );
-        if (Number(existing[0].n) > 0) {
-          throw new InputError(
+    await transaction({
+      lock: examLock(scope),
+      onLockBusy: lockBusyError,
+      steps: [
+        finalLockStep(scope, 'Student Examination'),
+        {
+          sql: `SELECT 1 FROM student_examination
+            WHERE dept_id = ? AND academic_year = ? AND degree_level = ? AND year = ? AND result_type = ? LIMIT 1`,
+          params: [scope.dept_id, scope.academic_year, scope.degree_level, scope.year, scope.result_type],
+          expectEmpty: true,
+          onFail: () => new InputError(
             `"${scope.result_type}" for ${scope.year} ${scope.academic_year} (${scope.degree_level}) is already saved. Use Edit to change it.`,
             409,
             { code: 'ALREADY_SUBMITTED' }
-          );
-        }
-        for (const r of records) {
-          if (r.count > 0) await replaceExamCell(connection, r);
-        }
-        await assertResultOrder(connection, scope, records);
-        await connection.commit();
-      } catch (e) {
-        await connection.rollback();
-        throw e;
-      }
+          ),
+        },
+        ...records.filter(r => r.count > 0).flatMap(replaceExamCellSteps),
+        resultOrderStep(scope, records),
+      ],
     });
     res.json({ success: true, message: 'Examination data added successfully' });
   } catch (error) {
     sendError(res, error, 'Failed to add examination data');
-  } finally {
-    if (connection) connection.release();
   }
 };
 
@@ -164,29 +171,20 @@ exports.updateExaminationStatus = async (req, res) => {
 // (previously 0) cell is inserted, and 0 removes the cell. (Before, new cells were silently
 // dropped and only the first duplicate row was overwritten with the summed value.)
 exports.updateExaminationData = async (req, res) => {
-  let connection;
   try {
     const { records, scope } = normalizeRecords(req.body && req.body.records, { exam: true });
-    connection = await pool.getConnection();
-    await withNamedLock(connection, `exam|${scope.dept_id}|${scope.academic_year}|${scope.degree_level}|${scope.year}`, async () => {
-      await connection.beginTransaction();
-      try {
-        if (await isFinalSubmissionLocked(connection, scope, 'Student Examination')) {
-          throw new InputError('Final submission is locked for this academic year. Ask the Admin to unlock it.', 423);
-        }
-        for (const r of records) await replaceExamCell(connection, r);
-        await assertResultOrder(connection, scope, records);
-        await connection.commit();
-      } catch (e) {
-        await connection.rollback();
-        throw e;
-      }
+    await transaction({
+      lock: examLock(scope),
+      onLockBusy: lockBusyError,
+      steps: [
+        finalLockStep(scope, 'Student Examination'),
+        ...records.flatMap(replaceExamCellSteps),
+        resultOrderStep(scope, records),
+      ],
     });
     res.json({ success: true, message: 'Examination data updated successfully' });
   } catch (error) {
     sendError(res, error, 'Failed to update examination data');
-  } finally {
-    if (connection) connection.release();
   }
 };
 
