@@ -69,8 +69,12 @@ if (DB_MODE === 'bridge') {
       }
       return results;
     } finally {
-      if (locked) await conn.query('SELECT RELEASE_LOCK(?)', [String(lock).slice(0, 64)]).catch(() => {});
-      conn.release();
+      let releaseFailed = false;
+      if (locked) {
+        await conn.query('SELECT RELEASE_LOCK(?)', [String(lock).slice(0, 64)]).catch(() => { releaseFailed = true; });
+      }
+      // A connection that may still hold the named lock must not go back to the pool.
+      if (releaseFailed) conn.destroy(); else conn.release();
     }
   };
 }

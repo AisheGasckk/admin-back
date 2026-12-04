@@ -4,8 +4,11 @@ const bcrypt = require('bcrypt');
 // Fetch all office users
 exports.getAllOfficeUsers = async (req, res) => {
   try {
+    // An office user only sees their own record; admin/principal see everyone.
+    const own = req.identity && req.identity.role === 'office';
     const [rows] = await pool.query(
-      'SELECT id, name, username, email, mobile, office_id, academic_year, locked FROM office_users'
+      'SELECT id, name, username, email, mobile, office_id, academic_year, locked FROM office_users' + (own ? ' WHERE id = ?' : ''),
+      own ? [req.identity.id] : []
     );
     res.json({ success: true, users: rows });
   } catch (error) {
@@ -21,7 +24,7 @@ exports.addOfficeUser = async (req, res) => {
       return res.status(400).json({ success: false, message: 'All fields including academic year are required' });
     }
     const [exists] = await pool.query(
-      'SELECT id FROM department_users WHERE username = ? OR email = ?',
+      'SELECT id FROM office_users WHERE username = ? OR email = ?',
       [username, email]
     );
     if (exists.length > 0) {

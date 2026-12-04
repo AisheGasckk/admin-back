@@ -2,6 +2,7 @@ const { pool, executeQuery } = require('../config/db');
 const nodemailer = require('nodemailer');
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
+const { issueOtp, checkOtp, consumeOtp, sendInBackground, passwordChangedHtml, normEmail } = require('../utils/otp');
 
 // Update the createTransporter function
 const createTransporter = () => {
@@ -56,6 +57,14 @@ exports.login = async (req, res) => {
       });
     }
 
+    // The principal has a separate portal and must not get an admin (Nodel) session.
+    if (String(user.role || '').toLowerCase() === 'principle') {
+      return res.status(403).json({
+        success: false,
+        message: 'Please use the Principal login.'
+      });
+    }
+
     // Generate JWT token
     const token = jwt.sign(
       { id: user.id, username: user.username, role: 'admin' },
@@ -102,18 +111,17 @@ exports.login = async (req, res) => {
 // Send OTP to admin email (email only)
 exports.forgotPassword = async (req, res) => {
   try {
-    const { email } = req.body;
+    const email = normEmail(req.body.email);
     if (!email) return res.status(400).json({ success: false, message: 'Email is required' });
 
-    const [rows] = await pool.query('SELECT * FROM admin WHERE email = ?', [email.trim().toLowerCase()]);
+    const [rows] = await pool.query('SELECT * FROM admin WHERE email = ?', [email]);
     const user = rows[0];
     if (!user) return res.status(404).json({ success: false, message: 'No account found' });
 
-    // Generate OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiryTime = new Date(Date.now() + 10 * 60 * 1000);
-
-    await pool.query('INSERT INTO password_resets (email, otp, expires_at, used) VALUES (?, ?, ?, 0)', [email, otp, expiryTime]);
+    // Generate OTP (secure, rate-limited, cancels older codes)
+    const issued = await issueOtp(email);
+    if (!issued.ok) return res.status(issued.status).json({ success: false, message: issued.message });
+    const otp = issued.otp;
 
     // Mask email for UI
     const maskedEmail = email.replace(/(.{2})(.*)(@.*)/, '$1***$3');
@@ -157,12 +165,9 @@ exports.verifyOtp = async (req, res) => {
     const { email, otp } = req.body;
     if (!email || !otp) return res.status(400).json({ success: false, message: 'Email and OTP are required' });
 
-    const [rows] = await pool.query(
-      'SELECT id FROM password_resets WHERE email = ? AND otp = ? AND used = 0 AND expires_at > NOW() ORDER BY id DESC LIMIT 1',
-      [email.trim().toLowerCase(), otp.trim()]
-    );
-    if (rows.length === 0) {
-      return res.status(400).json({ success: false, message: 'Invalid or expired OTP' });
+    const check = await checkOtp(email, otp);
+    if (!check.ok) {
+      return res.status(check.status).json({ success: false, message: check.message });
     }
 
     // OTP is valid, allow frontend to proceed. DO NOT mark as used here.
@@ -189,14 +194,11 @@ exports.resetPassword = async (req, res) => {
     }
 
     // Re-verify the OTP to ensure it's still valid and unused
-    const [rows] = await pool.query(
-      'SELECT id FROM password_resets WHERE email = ? AND otp = ? AND used = 0 AND expires_at > NOW() ORDER BY id DESC LIMIT 1',
-      [email, otp]
-    );
-    if (rows.length === 0) {
-      return res.status(400).json({ success: false, message: 'OTP not verified or expired. Please request a new one.' });
+    const check = await checkOtp(email, otp);
+    if (!check.ok) {
+      return res.status(check.status).json({ success: false, message: check.message });
     }
-    const resetId = rows[0].id;
+    const resetId = check.resetId;
 
     // Update password
     const hashedPassword = await bcrypt.hash(newPassword, 10);
@@ -206,41 +208,22 @@ exports.resetPassword = async (req, res) => {
     }
 
     // NOW, mark the OTP as used so it cannot be reused
-    await pool.query('UPDATE password_resets SET used = 1 WHERE id = ?', [resetId]);
+    await consumeOtp(email, resetId);
 
     // Get username for confirmation email
     const [userRows] = await pool.query('SELECT username, name FROM admin WHERE email = ?', [email]);
     const user = userRows[0] || {};
 
-    // Send confirmation email
-    const transporter = createTransporter();
-    await transporter.sendMail({
+    // Confirmation email (no password inside), sent in the background so a mail
+    // problem never reports an error for a password that was already changed.
+    sendInBackground('admin password-changed', () => createTransporter().sendMail({
       from: `"GASCKK AISHE PORTAL" <${process.env.EMAIL_USER}>`,
       to: email,
       subject: 'GASCKK AISHE PORTAL - Password Changed',
-      html: `
-        <div style="font-family: Arial, sans-serif; max-width:700px;margin:0 auto;padding:20px;background:#f7fafc;border-radius:8px;">
-          <header style="text-align:center;margin-bottom:18px;">
-            <h1 style="margin:0;color:#0b3b64">GASCKK AISHE PORTAL</h1>
-            <p style="margin:4px 0 0;color:#475569;font-size:14px">Password change confirmation</p>
-          </header>
-          <main style="background:white;padding:20px;border-radius:6px;">
-            <p style="color:#334155;">Hello ${user.name || user.username},</p>
-            <p style="color:#334155;">Your password has been changed successfully.</p>
-            <div style="background:#f1f5f9;padding:12px;border-radius:6px;margin:12px 0;">
-              <p style="margin:0;font-size:13px"><strong>Username:</strong> ${user.username}</p>
-              <p style="margin:0;font-size:13px"><strong>New Password:</strong> ${newPassword}</p>
-            </div>
-            <p style="color:#64748b;font-size:13px;">If you did not request this change, contact the administrator immediately.</p>
-          </main>
-          <footer style="text-align:center;margin-top:14px;font-size:12px;color:#94a3b8;">
-            © GASCKK AISHE PORTAL
-          </footer>
-        </div>
-      `
-    });
+      html: passwordChangedHtml(user.name, user.username)
+    }));
 
-    res.json({ success: true, message: 'Password reset successfully. Confirmation email sent.' });
+    res.json({ success: true, message: 'Password reset successfully.' });
   } catch (error) {
     console.error('resetPassword error:', error);
     res.status(500).json({ success: false, message: 'Failed to reset password' });

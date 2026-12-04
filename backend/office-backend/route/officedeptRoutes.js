@@ -1,6 +1,10 @@
 const express = require('express');
 const router = express.Router();
 const officedeptCtrl = require('../controllers/officedeptControl');
+const { requireRole } = require('../../middleware/auth');
+
+// Every officedept route needs an office or staff (admin/principal) login.
+router.use(requireRole('office', 'staff'));
 
 // debug
 router.use((req, res, next) => {

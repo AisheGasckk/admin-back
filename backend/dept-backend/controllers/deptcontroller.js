@@ -3,6 +3,7 @@ const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
 const bcrypt = require('bcrypt');
 const https = require('https');
+const { issueOtp, checkOtp, consumeOtp, passwordChangedHtml } = require('../../utils/otp');
 
 // SendGrid HTTP API function (more reliable on serverless)
 const sendEmailViaSendGrid = async (to, subject, htmlContent) => {
@@ -101,42 +102,24 @@ exports.forgotDepartmentPassword = async (req, res) => {
       return res.status(404).json({ success: false, message: 'No account found' });
     }
 
-    // Generate OTP and persist
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiryTime = new Date(Date.now() + 10 * 60 * 1000);
-    await pool.query(
-      'INSERT INTO password_resets (email, otp, expires_at, used) VALUES (?, ?, ?, 0)',
-      [email, otp, expiryTime]
-    );
-
     const maskedEmail = email.replace(/(.{2})(.*)(@.*)/, '$1***$3');
 
-    // Check email configuration before attempting to send
+    // Check email configuration before creating a code
     const emailUser = process.env.EMAIL_USER;
     const emailPass = process.env.EMAIL_PASS;
 
-    console.log('Email config check:', {
-      emailUserSet: !!emailUser,
-      emailUserValue: emailUser ? `${emailUser.substring(0, 3)}***@${emailUser.split('@')[1] || 'domain'}` : 'NOT_SET',
-      emailPassSet: !!emailPass,
-      emailPassLength: emailPass ? emailPass.length : 0
-    });
-
     if (!emailUser || !emailPass) {
       console.error('forgotDepartmentPassword: EMAIL_USER/EMAIL_PASS not configured');
-      if (process.env.NODE_ENV !== 'production') {
-        return res.json({
-          success: true,
-          message: 'Reset code generated (email service disabled in this environment)',
-          maskedEmail,
-          otpForTesting: otp
-        });
-      }
       return res.status(503).json({
         success: false,
         message: 'Email service not configured. Please contact the administrator.'
       });
     }
+
+    // Generate OTP (secure, rate-limited, cancels older codes)
+    const issued = await issueOtp(email);
+    if (!issued.ok) return res.status(issued.status).json({ success: false, message: issued.message });
+    const otp = issued.otp;
 
     // Respond immediately to avoid 502/CORS issues
     res.json({
@@ -195,11 +178,6 @@ exports.forgotDepartmentPassword = async (req, res) => {
           smtpCode: smtpErr.code,
           to: user.email
         });
-        
-        // In development, log the OTP for testing purposes
-        if (process.env.NODE_ENV !== 'production') {
-          console.log('🔑 [DEV MODE] OTP for testing:', otp, 'for email:', user.email);
-        }
       }
     });
   } catch (error) {
@@ -223,15 +201,16 @@ exports.departmentLogin = async (req, res) => {
     }
     const [rows] = await pool.query('SELECT * FROM department_users WHERE username = ?', [username]);
     if (rows.length === 0) {
-      return res.status(404).json({ success: false, message: 'No account found' });
+      return res.status(401).json({ success: false, message: 'Invalid username or password' });
     }
     const user = rows[0];
-    if (user.locked) {
-      return res.status(403).json({ success: false, message: 'Account locked by Nodel' });
-    }
     const match = await bcrypt.compare(password, user.password);
     if (!match) {
       return res.status(401).json({ success: false, message: 'Invalid username or password' });
+    }
+    // Only reveal the lock after the correct password was given.
+    if (user.locked) {
+      return res.status(403).json({ success: false, message: 'Account locked by Nodel' });
     }
     const token = jwt.sign(
       { id: user.id, username: user.username, role: 'department', dept_id: user.dept_id },
@@ -360,13 +339,9 @@ exports.verifyDepartmentOtp = async (req, res) => {
     }
 
     // Check for valid unused OTP but DO NOT mark it used here
-    const [resets] = await pool.query(
-      'SELECT * FROM password_resets WHERE email = ? AND otp = ? AND expires_at > NOW() AND used = 0',
-      [emailTrim, otpTrim]
-    );
-
-    if (resets.length === 0) {
-      return res.status(400).json({ success: false, message: 'Invalid or expired OTP' });
+    const check = await checkOtp(emailTrim, otpTrim);
+    if (!check.ok) {
+      return res.status(check.status).json({ success: false, message: check.message });
     }
 
     // OTP is valid — allow frontend to proceed to reset step
@@ -380,7 +355,6 @@ exports.verifyDepartmentOtp = async (req, res) => {
 // Reset Department Password
 exports.resetDepartmentPassword = async (req, res) => {
   try {
-    console.log('Reset password request body:', req.body);
     let { email, otp, newPassword } = req.body;
 
     // sanitize inputs
@@ -402,18 +376,9 @@ exports.resetDepartmentPassword = async (req, res) => {
       return res.status(404).json({ success: false, message: 'No account found' });
     }
 
-    // Debug
-    const [allOtps] = await pool.query('SELECT id, email, otp, expires_at, used, created_at FROM password_resets WHERE email = ?', [email]);
-    console.log('All OTPs for email:', allOtps);
-
-    const [resets] = await pool.query(
-      'SELECT * FROM password_resets WHERE email = ? AND otp = ? AND expires_at > NOW() AND used = 0',
-      [email, otp]
-    );
-    console.log('Matching OTP rows:', resets);
-
-    if (resets.length === 0) {
-      return res.status(400).json({ success: false, message: 'Invalid or expired OTP' });
+    const check = await checkOtp(email, otp);
+    if (!check.ok) {
+      return res.status(check.status).json({ success: false, message: check.message });
     }
 
     // Hash and save password
@@ -421,30 +386,11 @@ exports.resetDepartmentPassword = async (req, res) => {
     await pool.query('UPDATE department_users SET password = ? WHERE email = ?', [hashedPassword, email]);
 
     // Mark OTP used
-    const resetId = resets[0].id;
-    await pool.query('UPDATE password_resets SET used = 1 WHERE id = ?', [resetId]);
+    await consumeOtp(email, check.resetId);
 
-    // Fire-and-forget confirmation email with dual delivery; do not fail reset if mail fails
+    // Fire-and-forget confirmation email (no password inside); do not fail reset if mail fails
     setImmediate(async () => {
-      const confirmationHtml = `
-        <div style="font-family: Arial, sans-serif; max-width:700px;margin:0 auto;padding:20px;background:#f7fafc;border-radius:8px;">
-          <header style="text-align:center;margin-bottom:18px;">
-            <h1 style="margin:0;color:#0b3b64">GASCKK AISHE PORTAL</h1>
-            <p style="margin:4px 0 0;color:#475569;font-size:14px">Password change confirmation</p>
-          </header>
-          <main style="background:white;padding:20px;border-radius:6px;">
-            <p style="color:#334155;">Hello ${user.name || user.username || ''},</p>
-            <p style="color:#334155;">Your password has been changed successfully.</p>
-            <div style="background:#f1f5f9;padding:12px;border-radius:6px;margin:12px 0;">
-              <p style="margin:0;font-size:13px"><strong>Username:</strong> ${user.username || ''}</p>
-              <p style="margin:0;font-size:13px"><strong>New Password:</strong> ${newPassword}</p>
-            </div>
-            <p style="color:#64748b;font-size:13px;">If you did not request this change, contact the administrator immediately.</p>
-          </main>
-          <footer style="text-align:center;margin-top:14px;font-size:12px;color:#94a3b8;">
-            © GASCKK AISHE PORTAL
-          </footer>
-        </div>`;
+      const confirmationHtml = passwordChangedHtml(user.name, user.username);
 
       // Try SendGrid first
       try {

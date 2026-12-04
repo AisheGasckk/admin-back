@@ -6,6 +6,7 @@ const nonTeachingCtrl = require('../controllers/nonteachingcontrol');
 const teachingCtrl = require('../controllers/teachingcontrol');
 const officeSubmissionController = require('../controllers/nonTeachingFinalController');
 const teachingFinalController = require('../controllers/teachingFinalController');
+const { requireRole } = require('../../middleware/auth');
 
 // Debug middleware
 router.use((req, res, next) => {
@@ -18,6 +19,10 @@ router.post('/office-login', officeLogin);
 router.post('/office-forgot-password', forgotOfficePassword);
 router.post('/office-verify-otp', verifyOfficeOtp);
 router.post('/office-reset-password', resetOfficePassword);
+
+// Everything below needs an office or staff (admin/principal) login.
+// (Also covers /api/office/officedept/*, which passes through this router first.)
+router.use(requireRole('office', 'staff'));
 
 // Basic Information routes
 router.get('/basic-information', basicInformationController.getBasicInformation);

@@ -9,8 +9,12 @@ const {
 } = require('../adminController/officeusercontroller');
 const officeDetailsController = require('../adminController/officedetailscontroller');
 const { pool } = require('../../config/db'); // <-- Add this line
+const { requireRole } = require('../../middleware/auth');
 
-router.get('/office-users', getAllOfficeUsers);
+// Office screens read their own office user record; everything else is staff (admin/principal) only.
+router.get('/office-users', requireRole('staff', 'office'), getAllOfficeUsers);
+router.use(requireRole('staff'));
+
 router.post('/', addOfficeUser);
 router.put('/:id', updateOfficeUser);
 router.delete('/:id', deleteOfficeUser);

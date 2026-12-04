@@ -1,4 +1,5 @@
 const { pool } = require('../../config/db');
+const { pickColumns } = require('../../utils/officeGuards');
 
 // GET basic information
 exports.getBasicInformation = async (req, res) => {
@@ -17,7 +18,7 @@ exports.getBasicInformation = async (req, res) => {
 // SAVE/UPDATE basic information
 exports.saveBasicInformation = async (req, res) => {
   try {
-    const data = req.body;
+    const data = await pickColumns('basic_information', req.body);
     // Upsert logic: update if exists, else insert
     const [rows] = await pool.query('SELECT id FROM basic_information LIMIT 1');
     if (rows.length > 0) {
@@ -53,7 +54,7 @@ exports.getOfficeDetails = async (req, res) => {
 // SAVE/UPDATE office details
 exports.saveOfficeDetails = async (req, res) => {
   try {
-    const data = req.body;
+    const data = await pickColumns('office_details', req.body);
     const [rows] = await pool.query('SELECT id FROM office_details LIMIT 1');
     if (rows.length > 0) {
       await pool.query(`UPDATE office_details SET ? WHERE id = ?`, [data, rows[0].id]);
@@ -82,7 +83,7 @@ exports.getInstitutionAddress = async (req, res) => {
 // SAVE/UPDATE institution address
 exports.saveInstitutionAddress = async (req, res) => {
   try {
-    const data = req.body;
+    const data = await pickColumns('institution_address', req.body);
     const [rows] = await pool.query('SELECT id FROM institution_address LIMIT 1');
     if (rows.length > 0) {
       await pool.query(`UPDATE institution_address SET ? WHERE id = ?`, [data, rows[0].id]);

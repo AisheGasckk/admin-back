@@ -1,10 +1,13 @@
 const { pool, transaction } = require('../../config/db');
 const bcrypt = require('bcrypt');
 
-// Fetch all admins (include password)
+// Fetch all admins (never includes passwords).
+// Department and office screens only need academic_year, so they get no contact details.
 exports.getAllAdmins = async (req, res) => {
   try {
-    const [rows] = await pool.query('SELECT id, username, email, name, mobile, role, academic_year FROM admin');
+    const isStaff = req.identity && req.identity.role === 'staff';
+    const columns = isStaff ? 'id, username, email, name, mobile, role, academic_year' : 'id, role, academic_year';
+    const [rows] = await pool.query(`SELECT ${columns} FROM admin`);
     res.json({ success: true, admins: rows });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Failed to fetch admins', error: error.message });

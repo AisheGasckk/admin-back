@@ -2,6 +2,7 @@ const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
 const bcrypt = require('bcrypt');
 const { pool } = require('../../config/db');
+const { issueOtp, checkOtp, consumeOtp, sendInBackground, passwordChangedHtml } = require('../../utils/otp');
 
 const createTransporter = () => nodemailer.createTransport({
   service: 'gmail',
@@ -24,10 +25,10 @@ exports.forgotPrinciplePassword = async (req, res) => {
     const user = rows[0];
     if (!user) return res.status(404).json({ success: false, message: 'No principle account found for this email' });
 
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiryTime = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
-
-    await pool.query('INSERT INTO password_resets (email, otp, expires_at, used) VALUES (?, ?, ?, 0)', [email, otp, expiryTime]);
+    // Generate OTP (secure, rate-limited, cancels older codes)
+    const issued = await issueOtp(email);
+    if (!issued.ok) return res.status(issued.status).json({ success: false, message: issued.message });
+    const otp = issued.otp;
 
     const maskedEmail = email.replace(/(.{2})(.*)(@.*)/, '$1***$3');
 
@@ -72,11 +73,8 @@ exports.verifyPrincipalOtp = async (req, res) => {
     const email = String(emailRaw).trim().toLowerCase();
     const otp = String(otpRaw).trim();
 
-    const [resets] = await pool.query(
-      'SELECT * FROM password_resets WHERE email = ? AND otp = ? AND expires_at > NOW() AND used = 0',
-      [email, otp]
-    );
-    if (resets.length === 0) return res.status(400).json({ success: false, message: 'Invalid or expired OTP' });
+    const check = await checkOtp(email, otp);
+    if (!check.ok) return res.status(check.status).json({ success: false, message: check.message });
 
     res.json({ success: true, message: 'OTP verified successfully' });
   } catch (error) {
@@ -97,8 +95,8 @@ exports.resetPrincipalPassword = async (req, res) => {
     if (newPassword.length < 8) return res.status(400).json({ success: false, message: 'Password must be at least 8 characters' });
 
     // Re-verify the OTP to ensure it's still valid and unused
-    const [resets] = await pool.query('SELECT * FROM password_resets WHERE email = ? AND otp = ? AND expires_at > NOW() AND used = 0', [email, otp]);
-    if (resets.length === 0) return res.status(400).json({ success: false, message: 'Invalid or expired OTP. Please try again.' });
+    const check = await checkOtp(email, otp);
+    if (!check.ok) return res.status(check.status).json({ success: false, message: check.message });
 
     // Hash the new password
     const hashedPassword = await bcrypt.hash(newPassword, 10);
@@ -110,41 +108,20 @@ exports.resetPrincipalPassword = async (req, res) => {
     }
 
     // NOW, mark the OTP as used
-    const resetId = resets[0].id;
-    await pool.query('UPDATE password_resets SET used = 1 WHERE id = ?', [resetId]);
+    await consumeOtp(email, check.resetId);
 
-    // Send confirmation email
+    // Confirmation email (no password inside), sent in the background
     const [userRows] = await pool.query("SELECT username, name FROM admin WHERE email = ? AND role = 'principle'", [email]);
-    const user = userRows[0];
+    const user = userRows[0] || {};
 
-    const transporter = createTransporter();
-    await transporter.sendMail({
+    sendInBackground('principal password-changed', () => createTransporter().sendMail({
       from: `"GASCKK AISHE PORTAL" <${process.env.EMAIL_USER}>`,
       to: email,
       subject: 'GASCKK AISHE PORTAL - Password Changed',
-      html: `
-        <div style="font-family: Arial, sans-serif; max-width:700px;margin:0 auto;padding:20px;background:#f7fafc;border-radius:8px;">
-          <header style="text-align:center;margin-bottom:18px;">
-            <h1 style="margin:0;color:#0b3b64">GASCKK AISHE PORTAL</h1>
-            <p style="margin:4px 0 0;color:#475569;font-size:14px">Password change confirmation</p>
-          </header>
-          <main style="background:white;padding:20px;border-radius:6px;">
-            <p style="color:#334155;">Hello ${user.name || user.username},</p>
-            <p style="color:#334155;">Your password has been changed successfully.</p>
-            <div style="background:#f1f5f9;padding:14px;border-radius:8px;margin-top:12px;">
-              <p style="margin:0 0 6px;"><strong>Username:</strong> ${user.username}</p>
-              <p style="margin:0"><strong>New Password:</strong> ${newPassword}</p>
-            </div>
-            <p style="color:#64748b;margin-top:14px;font-size:13px;">If you did not request this change, contact the administrator immediately.</p>
-          </main>
-          <footer style="text-align:center;margin-top:14px;font-size:12px;color:#94a3b8;">
-            © GASCKK AISHE PORTAL
-          </footer>
-        </div>
-      `
-    });
+      html: passwordChangedHtml(user.name, user.username)
+    }));
 
-    res.json({ success: true, message: 'Password reset successfully. Confirmation email sent.' });
+    res.json({ success: true, message: 'Password reset successfully.' });
   } catch (error) {
     console.error('resetPrincipalPassword error:', error);
     res.status(500).json({ success: false, message: 'Failed to reset password' });

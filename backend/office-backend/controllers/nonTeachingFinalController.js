@@ -35,7 +35,10 @@ exports.getLockStatus = async (req, res) => {
 
 // 3. Final submission (lock)
 exports.finalSubmit = async (req, res) => {
-  const { academic_year, type, status, office_id, name } = req.body;
+  // This route is only for non-teaching staff: never trust a missing or different "type".
+  const type = 'Non-Teaching Staff';
+  const { academic_year, status, office_id, name } = req.body;
+  if (!academic_year) return res.status(400).json({ success: false, message: 'academic_year is required' });
   try {
     await pool.query(
       'DELETE FROM office_submission WHERE academic_year = ? AND type = ? AND office_id = ? AND name = ?',

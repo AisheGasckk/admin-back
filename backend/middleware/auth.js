@@ -69,11 +69,34 @@ async function authenticate(req, res, next) {
   }
 }
 
+// The principal is stored in the admin table (role 'Principle') and resolves to 'staff',
+// but has view-only rights: any change (add/edit/delete/lock) needs the Nodel admin.
+const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const isPrincipal = who => !!who && who.role === 'staff' && String(who.staffRole || '').toLowerCase() === 'principle';
+const principalWriteBlocked = (req, res) => {
+  if (isPrincipal(req.identity) && !READ_METHODS.has(req.method)) {
+    res.status(403).json({ success: false, message: 'Principal access is view-only' });
+    return true;
+  }
+  return false;
+};
+
 // requireRole('staff'), requireRole('staff', 'department') ... (implies authenticate)
 function requireRole(...roles) {
   return [authenticate, (req, res, next) => {
-    if (roles.includes(req.identity.role)) return next();
-    return res.status(403).json({ success: false, message: 'You do not have permission for this action' });
+    if (!roles.includes(req.identity.role)) {
+      return res.status(403).json({ success: false, message: 'You do not have permission for this action' });
+    }
+    if (principalWriteBlocked(req, res)) return;
+    next();
+  }];
+}
+
+// Only the Nodel admin (staff who is not the principal), for every method.
+function requireAdmin() {
+  return [authenticate, (req, res, next) => {
+    if (req.identity.role === 'staff' && !isPrincipal(req.identity)) return next();
+    return res.status(403).json({ success: false, message: 'Only the Nodel admin can do this' });
   }];
 }
 
@@ -82,7 +105,10 @@ function requireRole(...roles) {
 function requireDeptAccess(getDeptIds) {
   return [authenticate, (req, res, next) => {
     const who = req.identity;
-    if (who.role === 'staff') return next();
+    if (who.role === 'staff') {
+      if (principalWriteBlocked(req, res)) return;
+      return next();
+    }
     if (who.role !== 'department') {
       return res.status(403).json({ success: false, message: 'You do not have permission for this action' });
     }
@@ -105,6 +131,8 @@ const deptFromQuery = req => [req.query.deptId];
 module.exports = {
   authenticate,
   requireRole,
+  requireAdmin,
+  isPrincipal,
   requireDeptAccess,
   deptFromBodyRecords,
   deptFromBody,

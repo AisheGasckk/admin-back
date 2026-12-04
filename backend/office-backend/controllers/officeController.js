@@ -2,6 +2,7 @@ const { pool } = require('../../config/db');
 const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
 const bcrypt = require('bcrypt');
+const { issueOtp, checkOtp, consumeOtp, sendInBackground, passwordChangedHtml } = require('../../utils/otp');
 
 // Create email transporter function
 const createTransporter = () => {
@@ -31,12 +32,10 @@ exports.forgotOfficePassword = async (req, res) => {
     const user = rows[0];
     if (!user) return res.status(404).json({ success: false, message: 'No account found' });
 
-    // generate otp and expiry
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiryTime = new Date(Date.now() + 10 * 60 * 1000);
-
-    // insert into password_resets
-    await pool.query('INSERT INTO password_resets (email, otp, expires_at, used) VALUES (?, ?, ?, 0)', [email, otp, expiryTime]);
+    // generate otp (secure, rate-limited, cancels older codes)
+    const issued = await issueOtp(email);
+    if (!issued.ok) return res.status(issued.status).json({ success: false, message: issued.message });
+    const otp = issued.otp;
 
     const maskedEmail = email.replace(/(.{2})(.*)(@.*)/, '$1***$3');
 
@@ -74,14 +73,8 @@ exports.verifyOfficeOtp = async (req, res) => {
     const email = String(emailRaw).trim().toLowerCase();
     const otp = String(otpRaw).trim();
 
-    // Optional: log for debugging
-    console.log('verifyOfficeOtp request:', { email, otp });
-
-    const [resets] = await pool.query(
-      'SELECT * FROM password_resets WHERE email = ? AND otp = ? AND expires_at > NOW() AND used = 0',
-      [email, otp]
-    );
-    if (resets.length === 0) return res.status(400).json({ success: false, message: 'Invalid or expired OTP' });
+    const check = await checkOtp(email, otp);
+    if (!check.ok) return res.status(check.status).json({ success: false, message: check.message });
 
     res.json({ success: true, message: 'OTP verified successfully' });
   } catch (error) {
@@ -105,43 +98,23 @@ exports.resetOfficePassword = async (req, res) => {
     const user = userRows[0];
     if (!user) return res.status(404).json({ success: false, message: 'No account found' });
 
-    const [resets] = await pool.query('SELECT * FROM password_resets WHERE email = ? AND otp = ? AND expires_at > NOW() AND used = 0', [email, otp]);
-    if (resets.length === 0) return res.status(400).json({ success: false, message: 'Invalid or expired OTP' });
+    const check = await checkOtp(email, otp);
+    if (!check.ok) return res.status(check.status).json({ success: false, message: check.message });
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
     await pool.query('UPDATE office_users SET password = ? WHERE email = ?', [hashedPassword, email]);
 
-    const resetId = resets[0].id;
-    await pool.query('UPDATE password_resets SET used = 1 WHERE id = ?', [resetId]);
+    await consumeOtp(email, check.resetId);
 
-    const transporter = createTransporter();
-    await transporter.sendMail({
+    // Confirmation email (no password inside), sent in the background
+    sendInBackground('office password-changed', () => createTransporter().sendMail({
       from: `"GASCKK AISHE PORTAL" <${process.env.EMAIL_USER}>`,
       to: email,
       subject: 'GASCKK AISHE PORTAL - Password Changed',
-      html: `
-        <div style="font-family: Arial, sans-serif; max-width:700px;margin:0 auto;padding:20px;background:#f7fafc;border-radius:8px;">
-          <header style="text-align:center;margin-bottom:18px;">
-            <h1 style="margin:0;color:#0b3b64">GASCKK AISHE PORTAL</h1>
-            <p style="margin:4px 0 0;color:#475569;font-size:14px">Password change confirmation</p>
-          </header>
-          <main style="background:white;padding:20px;border-radius:6px;">
-            <p style="color:#334155;margin:0 0 12px;">Hello ${user.name || user.username || ''},</p>
-            <p style="color:#334155;margin:0 0 12px;">Your password has been changed successfully.</p>
-            <div style="background:#f1f5f9;padding:14px;border-radius:8px;margin-top:12px;">
-              <p style="margin:0 0 6px;"><strong>Username:</strong> ${user.username || ''}</p>
-              <p style="margin:0"><strong>New Password:</strong> ${newPassword}</p>
-            </div>
-            <p style="color:#64748b;margin-top:14px;font-size:13px;">If you did not request this change, contact the administrator immediately.</p>
-          </main>
-          <footer style="text-align:center;margin-top:14px;font-size:12px;color:#94a3b8;">
-            © GASCKK AISHE PORTAL
-          </footer>
-        </div>
-      `
-    });
+      html: passwordChangedHtml(user.name, user.username)
+    }));
 
-    res.json({ success: true, message: 'Password reset successfully. Confirmation email sent.' });
+    res.json({ success: true, message: 'Password reset successfully.' });
   } catch (error) {
     console.error('resetOfficePassword error:', error);
     res.status(500).json({ success: false, message: 'Failed to reset password' });
@@ -159,12 +132,13 @@ exports.officeLogin = async (req, res) => {
       return res.status(401).json({ success: false, message: 'Invalid username or password' });
     }
     const user = rows[0];
-    if (user.locked) {
-      return res.status(403).json({ success: false, message: 'Account locked by Nodel' });
-    }
     const match = await bcrypt.compare(password, user.password);
     if (!match) {
       return res.status(401).json({ success: false, message: 'Invalid username or password' });
+    }
+    // Only reveal the lock after the correct password was given.
+    if (user.locked) {
+      return res.status(403).json({ success: false, message: 'Account locked by Nodel' });
     }
     const token = jwt.sign(
       { id: user.id, username: user.username, office_id: user.office_id, role: 'office' },

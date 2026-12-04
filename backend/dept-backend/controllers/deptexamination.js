@@ -20,7 +20,9 @@ function replaceExamCellSteps(r) {
   return steps;
 }
 
-const examLock = s => `exam|${s.dept_id}|${s.academic_year}|${s.degree_level}|${s.year}`;
+// One lock per dept + academic year + degree level (not per study year): the declaration
+// submit/lock covers all study years, so saves and the final lock must exclude each other.
+const examLock = s => `exam|${s.dept_id}|${s.academic_year}|${s.degree_level}`;
 
 // Last step of every exam save: Appeared >= Passed Out >= Above 60% for every cell this request
 // touched (checked AFTER the writes, inside the same transaction). A comparison is only enforced
@@ -195,24 +197,28 @@ exports.submitExaminationDeclaration = async (req, res) => {
     if (!dept_id || !name || !department || !year || !type || !hod || !degree_level || !academic_year) {
       return res.status(400).json({ success: false, message: 'All fields are required' });
     }
-    if (await isFinalSubmissionLocked(pool, { dept_id, academic_year, degree_level }, type)) {
-      return res.status(423).json({ success: false, message: 'Final submission is already locked. Ask the Admin to unlock it.' });
-    }
-    // Delete previous submission for this dept/year/type/degree_level/academic_year
-    await pool.query(
-      `DELETE FROM submitted_data WHERE dept_id = ? AND year = ? AND type = ? AND degree_level = ? AND academic_year = ?`,
-      [dept_id, year, type, degree_level, academic_year]
-    );
-    // Insert new submission
-    await pool.query(
-      `INSERT INTO submitted_data 
-       (dept_id, name, department, year, type, hod, degree_level, academic_year, submitted_at, status) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
-      [dept_id, name, department, year, type, hod, degree_level, academic_year, 'Completed']
-    );
+    // Check + replace as one transaction under the same lock as the data saves.
+    const scope = { dept_id, academic_year, degree_level };
+    await transaction({
+      lock: examLock(scope),
+      onLockBusy: lockBusyError,
+      steps: [
+        finalLockStep(scope, type),
+        {
+          sql: `DELETE FROM submitted_data WHERE dept_id = ? AND year = ? AND type = ? AND degree_level = ? AND academic_year = ?`,
+          params: [dept_id, year, type, degree_level, academic_year],
+        },
+        {
+          sql: `INSERT INTO submitted_data
+                (dept_id, name, department, year, type, hod, degree_level, academic_year, submitted_at, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
+          params: [dept_id, name, department, year, type, hod, degree_level, academic_year, 'Completed'],
+        },
+      ],
+    });
     res.json({ success: true, message: 'Examination declaration submitted successfully' });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to submit declaration', error: error.message });
+    sendError(res, error, 'Failed to submit declaration');
   }
 };
 
@@ -223,13 +229,18 @@ exports.lockDeclaration = async (req, res) => {
     if (!dept_id || !year || !type || !degree_level || !academic_year) {
       return res.status(400).json({ success: false, message: 'dept_id, year, type, degree_level, and academic_year are required' });
     }
-    await pool.query(
-      `UPDATE submitted_data SET locked = 1 WHERE dept_id = ? AND year = ? AND type = ? AND degree_level = ? AND academic_year = ?`,
-      [dept_id, year, type, degree_level, academic_year]
-    );
+    // Same lock as the data saves: a save in progress finishes first, later saves see the lock.
+    await transaction({
+      lock: examLock({ dept_id, academic_year, degree_level }),
+      onLockBusy: lockBusyError,
+      steps: [{
+        sql: `UPDATE submitted_data SET locked = 1 WHERE dept_id = ? AND year = ? AND type = ? AND degree_level = ? AND academic_year = ?`,
+        params: [dept_id, year, type, degree_level, academic_year],
+      }],
+    });
     res.json({ success: true, message: 'Declaration locked successfully' });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to lock declaration', error: error.message });
+    sendError(res, error, 'Failed to lock declaration');
   }
 };
 

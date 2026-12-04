@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { authenticate, requireRole } = require('../../middleware/auth');
+const { authenticate, requireAdmin } = require('../../middleware/auth');
 const {
   getAllAdmins,
   getAdminById,
@@ -11,12 +11,15 @@ const {
 } = require('../adminController/adminController');
 
 // Admin management routes
+// Any logged-in user may read the list (screens need academic_year); contact details
+// are only returned to admin/principal (see getAllAdmins).
 router.get('/all', authenticate, getAllAdmins); // Fetch all admins
-router.get('/:id', requireRole('staff'), getAdminById); // Fetch admin by ID
-router.put('/:id', requireRole('staff'), updateAdmin); // Update admin details
-router.post('/', requireRole('staff'), addAdmin); // Add a new admin
-router.delete('/:id', requireRole('staff'), deleteAdmin); // Delete an admin
+// Managing admin accounts and the academic year: Nodel admin only (not the principal).
+router.get('/:id', requireAdmin(), getAdminById); // Fetch admin by ID
+router.put('/:id', requireAdmin(), updateAdmin); // Update admin details
+router.post('/', requireAdmin(), addAdmin); // Add a new admin
+router.delete('/:id', requireAdmin(), deleteAdmin); // Delete an admin
 // Update academic year for all users
-router.post('/update-academic-year', requireRole('staff'), updateAcademicYearForAll);
+router.post('/update-academic-year', requireAdmin(), updateAcademicYearForAll);
 
 module.exports = router;

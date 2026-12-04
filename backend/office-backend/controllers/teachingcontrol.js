@@ -1,4 +1,5 @@
 const { pool } = require('../../config/db');
+const { pickColumns, isOfficeLocked, LOCKED_MESSAGE } = require('../../utils/officeGuards');
 
 // Helper to sanitize date fields
 function sanitizeDateFields(data) {
@@ -20,8 +21,10 @@ function sanitizeDateFields(data) {
 // Add new teaching staff record
 exports.addTeachingStaff = async (req, res) => {
   try {
-    let data = req.body;
-    data = sanitizeDateFields(data);
+    const data = sanitizeDateFields(await pickColumns('teaching_staff', req.body));
+    if (await isOfficeLocked('Teaching Staff', data.academic_year)) {
+      return res.status(423).json({ success: false, message: LOCKED_MESSAGE });
+    }
     await pool.query('INSERT INTO teaching_staff SET ?', [data]);
     res.json({ success: true, message: 'Teaching staff entry submitted successfully!' });
   } catch (error) {
@@ -43,7 +46,18 @@ exports.getAllTeachingStaff = async (req, res) => {
 exports.updateTeachingStaff = async (req, res) => {
   try {
     const { id } = req.params;
-    let data = sanitizeDateFields(req.body);
+    const data = sanitizeDateFields(await pickColumns('teaching_staff', req.body));
+    const [current] = await pool.query('SELECT academic_year FROM teaching_staff WHERE id = ?', [id]);
+    if (!current.length) {
+      return res.status(404).json({ success: false, message: 'Entry not found' });
+    }
+    if (await isOfficeLocked('Teaching Staff', current[0].academic_year) ||
+        (data.academic_year && await isOfficeLocked('Teaching Staff', data.academic_year))) {
+      return res.status(423).json({ success: false, message: LOCKED_MESSAGE });
+    }
+    if (!Object.keys(data).length) {
+      return res.status(400).json({ success: false, message: 'Nothing to update' });
+    }
     await pool.query('UPDATE teaching_staff SET ? WHERE id = ?', [data, id]);
     res.json({ success: true, message: 'Teaching staff entry updated successfully!' });
   } catch (error) {
