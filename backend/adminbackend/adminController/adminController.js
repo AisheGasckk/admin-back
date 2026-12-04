@@ -123,6 +123,66 @@ exports.updateAcademicYearForAll = async (req, res) => {
   }
 };
 
+// Delete ALL of one department's data for its CURRENT academic year.
+// Use case: a department entered wrong counts and submitted; the Nodal admin wipes that
+// year's enrollment + examination + declarations so the department can start fresh.
+// Safety: Nodel admin only (route uses requireAdmin), and the caller must type "delete".
+// Older academic years are NOT touched. The whole wipe is one all-or-nothing transaction.
+exports.deleteDepartmentData = async (req, res) => {
+  try {
+    const dept_id = (req.body && (req.body.dept_id || req.body.deptId)) || req.params.deptId;
+    const confirm = req.body && req.body.confirm;
+
+    if (!dept_id) {
+      return res.status(400).json({ success: false, message: 'Department is required' });
+    }
+    // Typed confirmation, exactly like the user asked ("type delete to confirm").
+    if (String(confirm || '').trim().toLowerCase() !== 'delete') {
+      return res.status(400).json({ success: false, message: 'Please type delete to confirm.' });
+    }
+
+    // The department's current academic year (latest row for this dept).
+    const [yearRows] = await pool.query(
+      'SELECT academic_year FROM department_users WHERE dept_id = ? ORDER BY academic_year DESC LIMIT 1',
+      [dept_id]
+    );
+    if (!yearRows.length || !yearRows[0].academic_year) {
+      return res.status(404).json({ success: false, message: 'Department not found' });
+    }
+    const academic_year = yearRows[0].academic_year;
+
+    // Delete the three data tables for this dept + year, in one transaction under a lock
+    // so a department save running at the same moment can't half-survive the wipe.
+    const results = await transaction({
+      lock: `deldept|${dept_id}`,
+      onLockBusy: () => Object.assign(new Error('busy'), { busy: true }),
+      steps: [
+        { sql: 'DELETE FROM student_enrollment  WHERE dept_id = ? AND academic_year = ?', params: [dept_id, academic_year] },
+        { sql: 'DELETE FROM student_examination WHERE dept_id = ? AND academic_year = ?', params: [dept_id, academic_year] },
+        { sql: 'DELETE FROM submitted_data      WHERE dept_id = ? AND academic_year = ?', params: [dept_id, academic_year] },
+      ],
+    });
+
+    const affected = results.reduce((n, r) => n + ((r && r.affectedRows) || 0), 0);
+    return res.json({
+      success: true,
+      academic_year,
+      deleted: {
+        enrollment: (results[0] && results[0].affectedRows) || 0,
+        examination: (results[1] && results[1].affectedRows) || 0,
+        declarations: (results[2] && results[2].affectedRows) || 0,
+      },
+      message: `Deleted all ${academic_year} data for this department (${affected} rows). The department can now re-enter.`,
+    });
+  } catch (error) {
+    if (error.busy) {
+      return res.status(409).json({ success: false, message: 'This department is being updated right now. Please wait a moment and try again.' });
+    }
+    console.error('deleteDepartmentData error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to delete department data. Nothing was changed.' });
+  }
+};
+
 // Admin login
 exports.loginAdmin = async (req, res) => {
   try {

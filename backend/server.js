@@ -2,8 +2,9 @@ const express = require('express');
 const cors = require('cors');
 const dotenv = require('dotenv');
 const path = require('path');
-const { testConnection } = require('./config/db');
+const { testConnection, DB_MODE } = require('./config/db');
 const pool = require('./config/db').pool;
+const { reportServerError } = require('./utils/errorAlert');
 
 // Load environment variables only in development
 if (process.env.NODE_ENV !== 'production') {
@@ -114,6 +115,12 @@ app.get('/health', async (req, res) => {
 // Error handling middleware
 app.use((err, req, res, next) => {
   console.error('Server Error:', err);
+  // Email the owner (throttled, never blocks the response).
+  reportServerError('Unhandled request error', err, {
+    method: req.method,
+    url: req.originalUrl,
+    mode: DB_MODE,
+  });
   res.status(500).json({
     success: false,
     message: 'Internal server error'
@@ -128,8 +135,33 @@ const startServer = () => {
   // check the database in the background instead of blocking startup.
   app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
-    testConnection().catch(err => console.error('DB check failed:', err));
+    testConnection()
+      .then(ok => {
+        if (!ok) {
+          reportServerError(
+            'Database connection failed at startup',
+            new Error('testConnection() returned false after all retries'),
+            { mode: DB_MODE }
+          );
+        }
+      })
+      .catch(err => {
+        console.error('DB check failed:', err);
+        reportServerError('Database check crashed at startup', err, { mode: DB_MODE });
+      });
   });
 };
+
+// Last-resort guards: email the owner if something slips past the route handlers.
+// We log and alert but do NOT force-exit, so a single bad request can't take the site down
+// (Render would otherwise restart and users would see downtime).
+process.on('unhandledRejection', reason => {
+  console.error('Unhandled Rejection:', reason);
+  reportServerError('Unhandled promise rejection', reason instanceof Error ? reason : new Error(String(reason)), { mode: DB_MODE });
+});
+process.on('uncaughtException', err => {
+  console.error('Uncaught Exception:', err);
+  reportServerError('Uncaught exception', err, { mode: DB_MODE });
+});
 
 startServer();

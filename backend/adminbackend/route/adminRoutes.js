@@ -8,6 +8,7 @@ const {
   addAdmin,
   deleteAdmin,
   updateAcademicYearForAll,
+  deleteDepartmentData,
 } = require('../adminController/adminController');
 
 // Admin management routes
@@ -21,5 +22,8 @@ router.post('/', requireAdmin(), addAdmin); // Add a new admin
 router.delete('/:id', requireAdmin(), deleteAdmin); // Delete an admin
 // Update academic year for all users
 router.post('/update-academic-year', requireAdmin(), updateAcademicYearForAll);
+// Delete all of one department's data for the current academic year (Nodel admin only).
+// Needs { dept_id, confirm: "delete" } in the body.
+router.post('/delete-department-data', requireAdmin(), deleteDepartmentData);
 
 module.exports = router;
