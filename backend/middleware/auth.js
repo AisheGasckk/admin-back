@@ -12,10 +12,44 @@ function readToken(req) {
   return h.startsWith('Bearer ') ? h.slice(7).trim() : null;
 }
 
+// Each lookup is a database round-trip (a new MySQL connection in bridge mode), and a page
+// load sends many API calls at once. So: look only in the table the token's role names,
+// and remember the answer for a short time. A lock or delete takes effect within IDENTITY_TTL_MS.
+const IDENTITY_TTL_MS = 30 * 1000;
+const identityCache = new Map(); // key -> { value, expires }
+
 async function resolveIdentity(decoded) {
   const { id, username } = decoded || {};
   if (!id || !username) return null;
+  const key = `${decoded.role || ''}|${id}|${username}`;
+  const hit = identityCache.get(key);
+  if (hit && hit.expires > Date.now()) return hit.value;
+  const value = await lookupIdentity(decoded);
+  if (identityCache.size > 5000) identityCache.clear();
+  identityCache.set(key, { value, expires: Date.now() + IDENTITY_TTL_MS });
+  return value;
+}
 
+async function lookupIdentity(decoded) {
+  const { id, username } = decoded;
+  const want = decoded.role === 'admin' || decoded.role === 'principle' ? 'staff' : decoded.role;
+
+  // Token names its role: a single query in that table only.
+  if (want === 'department') {
+    const [d] = await pool.query('SELECT dept_id, locked FROM department_users WHERE id = ? AND username = ?', [id, username]);
+    return d.length ? { role: 'department', id, username, dept_id: d[0].dept_id, locked: !!d[0].locked } : null;
+  }
+  if (want === 'staff') {
+    const [s] = await pool.query('SELECT role FROM admin WHERE id = ? AND username = ?', [id, username]);
+    return s.length ? { role: 'staff', id, username, staffRole: s[0].role || null } : null;
+  }
+  if (want === 'office') {
+    const [o] = await pool.query('SELECT id FROM office_users WHERE id = ? AND username = ?', [id, username]);
+    return o.length ? { role: 'office', id, username } : null;
+  }
+  if (decoded.role) return null; // unknown role in token
+
+  // Old tokens without a role: check all tables, exactly one must match.
   const [dept] = await pool.query(
     'SELECT id, dept_id, department, locked FROM department_users WHERE id = ? AND username = ?',
     [id, username]
@@ -33,10 +67,6 @@ async function resolveIdentity(decoded) {
   if (staff.length) matches.push({ role: 'staff', id, username, staffRole: staff[0].role || null });
   if (office.length) matches.push({ role: 'office', id, username });
 
-  if (decoded.role) {
-    const want = decoded.role === 'admin' || decoded.role === 'principle' ? 'staff' : decoded.role;
-    return matches.find(m => m.role === want) || null;
-  }
   return matches.length === 1 ? matches[0] : null;
 }
 
@@ -133,6 +163,7 @@ module.exports = {
   requireRole,
   requireAdmin,
   isPrincipal,
+  clearIdentityCache: () => identityCache.clear(),
   requireDeptAccess,
   deptFromBodyRecords,
   deptFromBody,

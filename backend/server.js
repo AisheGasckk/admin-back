@@ -58,6 +58,14 @@ const principleRoutes = require('./principle-backend/route/principleroute');
 // Import template routes - CORRECT PATH
 const templateRoutes = require('./template-backend/routes/templateRoutes');
 
+// After any change to user accounts (lock, delete, edit), forget cached logins at once,
+// so a locked or deleted user is refused immediately (see middleware/auth.js).
+const { clearIdentityCache } = require('./middleware/auth');
+app.use(['/api/admin', '/api/department-user', '/api/office-user'], (req, res, next) => {
+  if (req.method !== 'GET') res.on('finish', clearIdentityCache);
+  next();
+});
+
 // Use routes properly - Order matters! Most specific routes first
 app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);

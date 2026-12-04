@@ -1,0 +1,22 @@
+# Keeps the Render free instance awake during college hours, so staff never wait ~50 s
+# for it to start. Render's free plan sleeps after ~15 minutes without requests.
+#
+# Times are UTC: 02:00-14:59 UTC = about 07:30-20:30 IST, Monday to Saturday.
+# GitHub may start scheduled runs a few minutes late; that is fine for a 10-minute ping.
+# Outside these hours the backend may sleep (saves Render free hours).
+name: Keep backend awake
+
+on:
+  schedule:
+    - cron: '*/10 2-14 * * 1-6'
+  workflow_dispatch: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ping /health
+        run: |
+          code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 90 https://admin-back-j3j4.onrender.com/health || true)
+          echo "health status: $code"

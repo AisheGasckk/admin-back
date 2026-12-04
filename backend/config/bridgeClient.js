@@ -111,7 +111,33 @@ function createBridgePool({ url, secret, timeoutMs = 20000 }) {
     throw new Error('BRIDGE_URL must use https:// (http is allowed only for localhost testing)');
   }
 
-  async function call(payload, { retries = 0 } = {}) {
+  // Every bridge request opens its own MySQL connection on Hostinger, and shared hosting
+  // only allows a few at once. A dashboard fires ~10 API calls together, so without a limit
+  // the extra connections are refused (DB_CONNECT_FAILED). Keep at most MAX_ACTIVE requests
+  // in flight; the rest wait in a queue.
+  const MAX_ACTIVE = Math.max(1, parseInt(process.env.BRIDGE_MAX_CONCURRENCY, 10) || 4);
+  let active = 0;
+  const waiting = [];
+  const acquire = () => (active < MAX_ACTIVE ? (active++, Promise.resolve()) : new Promise(r => waiting.push(r)));
+  const release = () => { const next = waiting.shift(); if (next) next(); else active--; };
+
+  // A refused connection means no SQL ran, so retrying is safe even for writes.
+  const CONNECT_RETRY_DELAYS = [300, 800, 1500];
+
+  async function call(payload, opts = {}) {
+    for (let attempt = 0; ; attempt++) {
+      await acquire();
+      let data;
+      try { data = await callOnce(payload, opts); } finally { release(); }
+      if (data && data.ok === false && data.code === 'DB_CONNECT_FAILED' && attempt < CONNECT_RETRY_DELAYS.length) {
+        await new Promise(r => setTimeout(r, CONNECT_RETRY_DELAYS[attempt]));
+        continue;
+      }
+      return data;
+    }
+  }
+
+  async function callOnce(payload, { retries = 0 } = {}) {
     const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');
     for (let attempt = 0; ; attempt++) {
       const time = Math.floor(Date.now() / 1000);
