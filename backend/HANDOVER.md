@@ -3,7 +3,7 @@
 Covers both repositories: this backend and the React frontend (`College-AI-Project-React`).
 
 **Status:** in progress. Tested on a local setup only. **Not pushed, not merged, not deployed.**
-**Last updated:** 2026-12-09 00:52 IST
+**Last updated:** 2026-12-09 00:55 IST
 
 ## Deploy checklist (in this order)
 
@@ -288,7 +288,7 @@ Rules:
 | Frontend | `src/office/frontend/OfficeDashboard.js` | Four sidebar buttons and pages; `min-w-0` on the content area so wide tables scroll inside it |
 | Frontend | `src/Admin-Frontend/components/officesubmission.js` | "Infrastructure", "Scholarships", "Fellowships", "Accreditation" and "NEP Information" submission types and View buttons |
 | Frontend | `src/principle/frontend/principleofficesubmission.js` | "Infrastructure", "Scholarships", "Fellowships", "Accreditation" and "NEP Information" submission types and View buttons |
-| Frontend | `src/Admin-Frontend/template/pdfdownload.js` | Infrastructure, Scholarship, Accreditation and NEP tick boxes and data |
+| Frontend | `src/Admin-Frontend/template/pdfdownload.js` | Infrastructure, Scholarship, Accreditation and NEP tick boxes and data; compressed PDF |
 | Frontend | `src/Admin-Frontend/template/PdfReportTable.js` | Includes the Infrastructure, Scholarship, Accreditation and NEP sections |
 | Frontend | `src/index.js` | Loads the local testing switch |
 
@@ -303,10 +303,16 @@ New files: `office-backend/controllers/nepController.js`, the NEP SQL script, `s
 
 Found in the existing report (on `master`, not changed by this branch):
 
-- [ ] The downloaded PDF is very large: about 104 MB for 7 pages in local testing with Infrastructure (75 MB for 5 pages before this branch). Each page is saved as an uncompressed image.
+- [ ] Pages are cut at a fixed height, so a table row can be split between two pages.
 - [ ] The academic year list is fixed in code (2024-2025 to 2026-2027) and opens on 2024-2025.
 
 ## Change log (newest first)
+
+### 2026-12-09 00:55 IST: Smaller PDF report
+- **Commits:** frontend `bf952b0`
+- **Done:** `compress: true` in `pdfdownload.js`. Page images are now stored with lossless compression: same resolution, 1.3 MB for 6 pages in local testing (about 90 MB before).
+- **SQL:** none.
+- **Tested:** PDF download (14 s) and the last page rendered from the file.
 
 ### 2026-12-09 00:51 IST: Merged `master` into the frontend branch
 - **Commits:** frontend `fcadf62` (brings in `26d8667`, the Financial Information screens)
