@@ -3,7 +3,7 @@
 Covers both repositories: this backend and the React frontend (`College-AI-Project-React`).
 
 **Status:** in progress. Tested on a local setup only. **Not pushed, not merged, not deployed.**
-**Last updated:** 2026-12-09 00:05 IST
+**Last updated:** 2026-12-09 00:14 IST
 
 ## Deploy checklist (in this order)
 
@@ -12,7 +12,7 @@ Covers both repositories: this backend and the React frontend (`College-AI-Proje
 3. If the live backend runs with `DB_MODE=bridge`, update `aishe-bridge/index.php` (not in either repository) to allow `nep_information` and `nep_programmes`. The new code uses `INSERT ... ON DUPLICATE KEY UPDATE` and a `DELETE` with a `NOT EXISTS` subquery, so check that the bridge accepts both. **Bridge mode has not been tested.**
 4. Merge `feature/office-info` into `main` (backend) and `master` (frontend).
 5. Deploy the backend first, then the frontend.
-6. Log in as the office user, the Nodal officer and the Principal, open **NEP Information** in each, and check that it loads without errors.
+6. Check: the office user's **NEP Information** page loads; the Nodal officer and Principal can click **View** on the NEP row in Office Submission; the Report shows section **I: NEP Information** for the chosen year.
 
 The Basic Information work already on `main` (not part of this branch) also needs the `BANK_ENC_KEY` environment variable on the server for bank details.
 
@@ -89,13 +89,15 @@ Rules:
 - While locked, saves return `423`. The Nodal officer unlocks from Office Submission.
 - Principal access is view-only.
 
-**Admin and Principal view:** a read-only **NEP Information** menu item showing the answers, rows, totals and lock state. An academic year list appears once there is NEP data for more than one year.
+**Admin and Principal view:** in **Office Submission**, the NEP Information row has a **View** button that shows the answers, rows, totals and lock state below the table, for the academic year chosen on that screen. Read-only; there is no separate menu item.
+
+**PDF report (Admin):** a "NEP Information" tick box adds section **I: NEP Information** for the report's academic year. Figures are printed only for sections submitted with "Yes".
 
 ### API (all under `/api/office`)
 
 | Method and path | Body | Purpose |
 |---|---|---|
-| `GET /nep` | | Answers, rows and lock state for the current year. Staff also get `years` and may pass `?year=` |
+| `GET /nep` | | Answers, rows and lock state for the current year. Staff may pass `?year=` for another year |
 | `POST /nep/answer` | `section`, `answer`, and for skill: `male`, `female`, `transgender` | Submit a section |
 | `POST /nep/programmes` | `section`, `discipline`, `credits` or `partner`, counts | Add a row |
 | `PUT /nep/programmes/:id` | Same as above | Update a row |
@@ -108,21 +110,37 @@ Rules:
 |---|---|---|
 | Backend | `office-backend/route/officeRoute.js` | Six NEP routes |
 | Frontend | `src/office/frontend/OfficeDashboard.js` | Sidebar button and page |
-| Frontend | `src/Admin-Frontend/components/officesubmission.js` | "NEP Information" added to the submission types; Unlock button fix |
-| Frontend | `src/principle/frontend/principleofficesubmission.js` | "NEP Information" added to the submission types |
-| Frontend | `src/Admin-Frontend/components/Dashboard.js` | NEP Information menu item |
-| Frontend | `src/principle/frontend/principleDashboard.js` | NEP Information menu item |
+| Frontend | `src/Admin-Frontend/components/officesubmission.js` | "NEP Information" submission type and View button |
+| Frontend | `src/principle/frontend/principleofficesubmission.js` | "NEP Information" submission type and View button |
+| Frontend | `src/Admin-Frontend/template/pdfdownload.js` | NEP tick box and data |
+| Frontend | `src/Admin-Frontend/template/PdfReportTable.js` | Includes the NEP section |
 | Frontend | `src/index.js` | Loads the local testing switch |
 
-New files: `office-backend/controllers/nepController.js`, the NEP SQL script, `src/office/frontend/nep_information.js`, `src/Admin-Frontend/components/nepview.js`, `src/utils/localApi.js`.
+New files: `office-backend/controllers/nepController.js`, the NEP SQL script, `src/office/frontend/nep_information.js`, `src/Admin-Frontend/components/nepview.js`, `src/Admin-Frontend/template/PdfReportNep.js`, `src/utils/localApi.js`.
 
 ## Open items
 
 - [ ] Confirm the discipline names against the AISHE portal dropdown. The names in `nep_information.js` were written from the backend's 22 codes.
-- [ ] NEP is not part of the PDF report.
-- [ ] The live site may still have the Unlock button bug fixed in `435176d` (it is on `master`). Until this branch is deployed, the only way to reopen a locked office submission from that screen is **Delete**.
+
+Found in the existing report (on `master`, not changed by this branch):
+
+- [ ] The downloaded PDF is very large: about 75 MB for 5 pages in local testing, about 90 MB with the NEP page. Each page is saved as an uncompressed image.
+- [ ] Section letters **D** and **E** are each used twice (Residential Facility and Bank Details, then Enrollment and Examination).
+- [ ] The academic year list is fixed in code (2024-2025 to 2026-2027) and opens on 2024-2025.
 
 ## Change log (newest first)
+
+### 2026-12-09 00:14 IST: NEP inside Office Submission and in the PDF report
+- **Commits:** backend `84abf2f`, frontend `649c27d`
+- **Done:** View button on the NEP row for Nodal officer and Principal; separate menu items removed; NEP section in the report.
+- **SQL:** none.
+- **Tested:** View, unlock and lock on the Admin screen, Principal view, report preview for two years and with NEP unticked, PDF download. The frontend production build compiles.
+
+### 2026-12-09 00:10 IST: Merged `master` into the branch
+- **Commits:** frontend `baeb50b` (brings in `8e78d6f`, the Basic Information screens)
+- **Done:** four files conflicted. Kept `master`'s dashboards and added "NEP Information" to its submission types. `master` has its own version of the Unlock button fix, which replaced `435176d`.
+- **SQL:** none.
+- **Tested:** the Basic Information screens open for office, Nodal officer and Principal against the local backend.
 
 ### 2026-12-09 00:05 IST: NEP view for Admin and Principal
 - **Commits:** backend `d1a6426`, frontend `e044343`
