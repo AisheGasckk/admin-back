@@ -28,7 +28,8 @@ function keys() {
   if (!raw) throw keyError('BANK_KEY_MISSING', 'BANK_ENC_KEY is not set on the server.');
   const master = /^[0-9a-f]{64}$/i.test(raw) ? Buffer.from(raw, 'hex') : Buffer.from(raw, 'base64');
   if (master.length !== 32) throw keyError('BANK_KEY_INVALID', 'BANK_ENC_KEY must be 32 bytes (64 hex characters).');
-  const derive = info => Buffer.from(crypto.hkdfSync('sha256', master, Buffer.alloc(0), info, 32));
+  // Two separate keys from the one secret (HMAC-SHA256 with a label; works on every Node version).
+  const derive = info => crypto.createHmac('sha256', master).update(info).digest();
   cached = { raw, enc: derive('aishe bank account enc v1'), mac: derive('aishe bank account mac v1') };
   return cached;
 }
@@ -39,17 +40,18 @@ function encrypt(accountNo) {
   const c = crypto.createCipheriv('aes-256-gcm', enc, iv);
   c.setAAD(AAD);
   const ct = Buffer.concat([c.update(String(accountNo), 'utf8'), c.final()]);
-  return ['v1', iv.toString('base64url'), c.getAuthTag().toString('base64url'), ct.toString('base64url')].join('.');
+  // "v1.<iv>.<tag>.<ciphertext>", base64 parts ('.' never appears in base64)
+  return ['v1', iv.toString('base64'), c.getAuthTag().toString('base64'), ct.toString('base64')].join('.');
 }
 
 function decrypt(stored) {
   const { enc } = keys();
   const [v, iv, tag, ct] = String(stored || '').split('.');
   if (v !== 'v1' || !iv || !tag || !ct) throw keyError('BANK_DATA_INVALID', 'Stored account number is not readable.');
-  const d = crypto.createDecipheriv('aes-256-gcm', enc, Buffer.from(iv, 'base64url'));
+  const d = crypto.createDecipheriv('aes-256-gcm', enc, Buffer.from(iv, 'base64'));
   d.setAAD(AAD);
-  d.setAuthTag(Buffer.from(tag, 'base64url'));
-  return Buffer.concat([d.update(Buffer.from(ct, 'base64url')), d.final()]).toString('utf8');
+  d.setAuthTag(Buffer.from(tag, 'base64'));
+  return Buffer.concat([d.update(Buffer.from(ct, 'base64')), d.final()]).toString('utf8');
 }
 
 function accountHash(ifsc, accountNo) {
