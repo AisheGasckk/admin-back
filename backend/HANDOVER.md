@@ -3,21 +3,21 @@
 Covers both repositories: this backend and the React frontend (`College-AI-Project-React`).
 
 **Status:** in progress. Tested on a local setup only. **Not pushed, not merged, not deployed.**
-**Last updated:** 2026-12-09 00:40 IST
+**Last updated:** 2026-12-09 00:52 IST
 
 ## Deploy checklist (in this order)
 
 1. Export a backup of the live database (Hostinger phpMyAdmin).
 2. Run the SQL scripts listed under [Database changes](#database-changes) in phpMyAdmin.
-3. If the live backend runs with `DB_MODE=bridge`, update `aishe-bridge/index.php` (not in either repository) to allow `nep_information`, `nep_programmes`, `accreditation_status`, `accreditation_details`, `scholarship_status` and `scholarship_counts`. The new code uses `INSERT ... ON DUPLICATE KEY UPDATE` and a `DELETE` with a `NOT EXISTS` subquery, so check that the bridge accepts both. **Bridge mode has not been tested.**
+3. If the live backend runs with `DB_MODE=bridge`, update `aishe-bridge/index.php` (not in either repository) to allow `nep_information`, `nep_programmes`, `accreditation_status`, `accreditation_details`, `scholarship_status`, `scholarship_counts` and `infrastructure_items`. The new code uses `INSERT ... ON DUPLICATE KEY UPDATE` and a `DELETE` with a `NOT EXISTS` subquery, so check that the bridge accepts both. **Bridge mode has not been tested.**
 4. Merge `feature/office-info` into `main` (backend) and `master` (frontend).
 5. Deploy the backend first, then the frontend.
-6. Check: the office user's **Scholarship**, **Accreditation** and **NEP Information** pages load; the Nodal officer and Principal can click **View** on their rows in Office Submission; the Report shows sections **I: Scholarships and Fellowships**, **J: Accreditation** and **K: NEP Information** for the chosen year.
+6. Check: the office user's **Infrastructure**, **Scholarship**, **Accreditation** and **NEP Information** pages load; the Nodal officer and Principal can click **View** on their rows in Office Submission; the Report shows sections **J: Infrastructure**, **K: Scholarships and Fellowships**, **L: Accreditation** and **M: NEP Information** for the chosen year.
 
 Work already on `main` that is not part of this branch has its own needs:
 
 - Basic Information: the `BANK_ENC_KEY` environment variable on the server, for bank details.
-- Financial Information (`1366f3d`): its messages ask for `DB-UPDATE-FINANCIAL-2026-12-09.sql` and a new `aishe-bridge/index.php`. Neither file is in this repository. Ask its author.
+- Financial Information (backend `1366f3d`, frontend `26d8667`): its messages ask for `DB-UPDATE-FINANCIAL-2026-12-09.sql` and a new `aishe-bridge/index.php`. Neither file is in this repository. Ask its author.
 
 ## Database changes
 
@@ -27,8 +27,34 @@ Work already on `main` that is not part of this branch has its own needs:
 | 2 | `2026-12-08-nep-information.sql` | **This branch** | 2 new tables | Applied 2026-12-08 23:53 | **Not run** |
 | 3 | `2026-12-09-accreditation.sql` | **This branch** | 2 new tables | Applied 2026-12-09 00:18 | **Not run** |
 | 4 | `2026-12-09-scholarship.sql` | **This branch** | 2 new tables | Applied 2026-12-09 00:33 | **Not run** |
+| 5 | `2026-12-09-infrastructure.sql` | **This branch** | 1 new table | Applied 2026-12-09 00:47 | **Not run** |
 
 All of these scripts are safe to run twice.
+
+### Infrastructure SQL
+
+No existing table is altered. Locking the page adds a row to `office_submission` with `type = 'Infrastructure'`.
+
+```sql
+-- One row for each item of the form and academic year. A new item on the AISHE
+-- form needs only a code change, not a new column.
+CREATE TABLE IF NOT EXISTS infrastructure_items (
+  id            INT AUTO_INCREMENT PRIMARY KEY,
+  academic_year VARCHAR(20) NOT NULL,
+  item          VARCHAR(40) NOT NULL COMMENT 'for example playground, library_books, iqac',
+  available     TINYINT(1)  NULL COMMENT '1 = ticked or Yes, 0 = not ticked or No, NULL = number only item',
+  value         DECIMAL(12,2) NULL COMMENT 'count or measure',
+  updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_infrastructure_item (academic_year, item)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+Undo (deletes everything entered in Infrastructure):
+
+```sql
+DROP TABLE IF EXISTS infrastructure_items;
+DELETE FROM office_submission WHERE type = 'Infrastructure';
+```
 
 ### NEP Information SQL
 
@@ -155,6 +181,25 @@ DROP TABLE IF EXISTS scholarship_status;
 DELETE FROM office_submission WHERE type IN ('Scholarships', 'Fellowships');
 ```
 
+## What was built: Infrastructure
+
+A new office sidebar page with the four parts of the AISHE Infrastructure form (61 answers), saved per academic year.
+
+- A ticked facility needs a count of at least 1 (Drinking Water may have 0 water coolers). The count box is off until ticked.
+- Auditorium capacity and the three library figures open only when the facility is ticked.
+- Other number boxes may be left blank.
+- Toilets for girls or disabled persons cannot exceed the total.
+- The Disaster Management, IQAC and RFID questions must be answered. The three Disaster Management sub-questions apply only on "Yes".
+- Save, Lock, unlock, View and the report work as for the other sections. Report section **J: Infrastructure**, in two columns.
+
+The items are listed in `infrastructureController.js` and `infrastructure.js`; change them together. A new item needs no database change.
+
+| Method and path (under `/api/office`) | Body | Purpose |
+|---|---|---|
+| `GET /infrastructure` | | Items and lock state. Staff may pass `?year=` |
+| `POST /infrastructure` | `items` | Save |
+| `POST /infrastructure/lock` | | Lock the page |
+
 ## What was built: Scholarship
 
 A new office sidebar page with two tabs, **Scholarships** and **Fellowships**, saved per academic year. Both ask whether the institution maintains the data and, for Yes, show the same table as the AISHE portal.
@@ -163,7 +208,7 @@ A new office sidebar page with two tabs, **Scholarships** and **Fellowships**, s
 - Lines: Total, PwBD, Muslim Minority, Other Minority.
 - EWS cannot exceed General, and no line can exceed the Total line.
 - Each tab has its own Save and Lock and its own row in Office Submission, with **View** for the Nodal officer and Principal.
-- PDF report (Admin): one tick box adds section **I: Scholarships and Fellowships**.
+- PDF report (Admin): one tick box adds section **K: Scholarships and Fellowships**.
 
 **Why `category_master` is not used:** it has no EWS category, and adding one would put EWS into the existing enrollment and staff dropdowns. Its "General Category" line also means something different from this table's "Total". The lines and columns are listed in `scholarshipController.js` and `scholarship.js`; change them together.
 
@@ -193,7 +238,7 @@ The choices are listed in both `accreditationController.js` and `accreditation.j
 - **Save** replaces all rows for the year in one step (at most 20). Saving "No" removes them, after a confirmation.
 - **Lock** needs a saved page with no unsaved changes. Only the office user can lock; the Nodal officer unlocks from Office Submission. Principal access is view-only.
 - Nodal officer and Principal: **View** on the Accreditation row in Office Submission.
-- PDF report (Admin): an "Accreditation" tick box adds section **J: Accreditation**.
+- PDF report (Admin): an "Accreditation" tick box adds section **L: Accreditation**.
 
 | Method and path (under `/api/office`) | Body | Purpose |
 |---|---|---|
@@ -222,7 +267,7 @@ Rules:
 
 **Admin and Principal view:** in **Office Submission**, the NEP Information row has a **View** button that shows the answers, rows, totals and lock state below the table, for the academic year chosen on that screen. Read-only; there is no separate menu item.
 
-**PDF report (Admin):** a "NEP Information" tick box adds section **K: NEP Information** for the report's academic year. Figures are printed only for sections submitted with "Yes".
+**PDF report (Admin):** a "NEP Information" tick box adds section **M: NEP Information** for the report's academic year. Figures are printed only for sections submitted with "Yes".
 
 ### API (all under `/api/office`)
 
@@ -239,29 +284,41 @@ Rules:
 
 | Repository | File | Change |
 |---|---|---|
-| Backend | `office-backend/route/officeRoute.js` | Six NEP, three Accreditation and three Scholarship routes |
-| Frontend | `src/office/frontend/OfficeDashboard.js` | Three sidebar buttons and pages; `min-w-0` on the content area so wide tables scroll inside it |
-| Frontend | `src/Admin-Frontend/components/officesubmission.js` | "Scholarships", "Fellowships", "Accreditation" and "NEP Information" submission types and View buttons |
-| Frontend | `src/principle/frontend/principleofficesubmission.js` | "Scholarships", "Fellowships", "Accreditation" and "NEP Information" submission types and View buttons |
-| Frontend | `src/Admin-Frontend/template/pdfdownload.js` | Scholarship, Accreditation and NEP tick boxes and data |
-| Frontend | `src/Admin-Frontend/template/PdfReportTable.js` | Includes the Scholarship, Accreditation and NEP sections |
+| Backend | `office-backend/route/officeRoute.js` | Six NEP routes; three each for Accreditation, Scholarship and Infrastructure |
+| Frontend | `src/office/frontend/OfficeDashboard.js` | Four sidebar buttons and pages; `min-w-0` on the content area so wide tables scroll inside it |
+| Frontend | `src/Admin-Frontend/components/officesubmission.js` | "Infrastructure", "Scholarships", "Fellowships", "Accreditation" and "NEP Information" submission types and View buttons |
+| Frontend | `src/principle/frontend/principleofficesubmission.js` | "Infrastructure", "Scholarships", "Fellowships", "Accreditation" and "NEP Information" submission types and View buttons |
+| Frontend | `src/Admin-Frontend/template/pdfdownload.js` | Infrastructure, Scholarship, Accreditation and NEP tick boxes and data |
+| Frontend | `src/Admin-Frontend/template/PdfReportTable.js` | Includes the Infrastructure, Scholarship, Accreditation and NEP sections |
 | Frontend | `src/index.js` | Loads the local testing switch |
 
-New files: `office-backend/controllers/nepController.js`, the NEP SQL script, `src/office/frontend/nep_information.js`, `src/Admin-Frontend/components/nepview.js`, `src/Admin-Frontend/template/PdfReportNep.js`, `src/utils/localApi.js`, `accreditationController.js`, the Accreditation SQL script, `src/office/frontend/accreditation.js`, `src/Admin-Frontend/components/accreditationview.js`, `src/Admin-Frontend/components/viewpanel.js`, `src/Admin-Frontend/template/PdfReportAccreditation.js`, `scholarshipController.js`, the Scholarship SQL script, `src/office/frontend/scholarship.js`, `src/Admin-Frontend/components/scholarshipview.js`, `src/Admin-Frontend/template/PdfReportScholarship.js`.
+New files: `office-backend/controllers/nepController.js`, the NEP SQL script, `src/office/frontend/nep_information.js`, `src/Admin-Frontend/components/nepview.js`, `src/Admin-Frontend/template/PdfReportNep.js`, `src/utils/localApi.js`, `accreditationController.js`, the Accreditation SQL script, `src/office/frontend/accreditation.js`, `src/Admin-Frontend/components/accreditationview.js`, `src/Admin-Frontend/components/viewpanel.js`, `src/Admin-Frontend/template/PdfReportAccreditation.js`, `scholarshipController.js`, the Scholarship SQL script, `src/office/frontend/scholarship.js`, `src/Admin-Frontend/components/scholarshipview.js`, `src/Admin-Frontend/template/PdfReportScholarship.js`, `infrastructureController.js`, the Infrastructure SQL script, `src/office/frontend/infrastructure.js`, `src/Admin-Frontend/components/infrastructureview.js`, `src/Admin-Frontend/template/PdfReportInfrastructure.js`.
 
 ## Open items
 
 - [ ] Confirm the discipline names against the AISHE portal dropdown. The names in `nep_information.js` were written from the backend's 22 codes.
 - [ ] Every field of an accreditation row is required, including Grade (the portal's list stops at D). Confirm this suits ICAR and Others.
-- [ ] Financial Information screens are not on frontend `master` yet. When they arrive, expect conflicts in `OfficeDashboard.js` and the two Office Submission screens.
+- [ ] Choosing "Yes" for IQAC or RFID may open more boxes on the AISHE portal. The form copy used here showed none.
+- [ ] The Financial Information page cannot be tested locally until its SQL script is available.
 
 Found in the existing report (on `master`, not changed by this branch):
 
-- [ ] The downloaded PDF is very large: about 75 MB for 5 pages in local testing, about 90 MB with the NEP page. Each page is saved as an uncompressed image.
-- [ ] Section letters **D** and **E** are each used twice (Residential Facility and Bank Details, then Enrollment and Examination).
+- [ ] The downloaded PDF is very large: about 104 MB for 7 pages in local testing with Infrastructure (75 MB for 5 pages before this branch). Each page is saved as an uncompressed image.
 - [ ] The academic year list is fixed in code (2024-2025 to 2026-2027) and opens on 2024-2025.
 
 ## Change log (newest first)
+
+### 2026-12-09 00:51 IST: Merged `master` into the frontend branch
+- **Commits:** frontend `fcadf62` (brings in `26d8667`, the Financial Information screens)
+- **Done:** three files conflicted; kept both sides. `master` re-lettered the report (Non-Teaching Staff is now I), so Infrastructure, Scholarships, Accreditation and NEP are now J, K, L and M.
+- **SQL:** none from this branch.
+- **Tested:** build; office menu and this branch's four pages; Office Submission rows; report headings. The Financial Information page returns "database is not updated" locally, as its script is not in the repository.
+
+### 2026-12-09 00:50 IST: Infrastructure
+- **Commits:** backend `afb3352`, frontend `72693a8`
+- **Done:** office page, API, lock and unlock, View in Office Submission, report section.
+- **SQL:** `2026-12-09-infrastructure.sql` (1 new table), applied locally at 00:47.
+- **Tested:** API validation, lock, unlock and role limits. In the browser, the office page, View for Nodal officer and Principal, report preview and PDF download. The frontend production build compiles.
 
 ### 2026-12-09 00:39 IST: Scholarship
 - **Commits:** backend `00698c6`, frontend `dc90e96`
