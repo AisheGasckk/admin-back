@@ -3,7 +3,7 @@
 Covers both repositories: this backend and the React frontend (`College-AI-Project-React`).
 
 **Status:** in progress. Tested on a local setup only. **Not pushed, not merged, not deployed.**
-**Last updated:** 2026-12-09 00:55 IST
+**Last updated:** 2026-12-09 01:09 IST
 
 ## Deploy checklist (in this order)
 
@@ -288,11 +288,11 @@ Rules:
 | Frontend | `src/office/frontend/OfficeDashboard.js` | Four sidebar buttons and pages; `min-w-0` on the content area so wide tables scroll inside it |
 | Frontend | `src/Admin-Frontend/components/officesubmission.js` | "Infrastructure", "Scholarships", "Fellowships", "Accreditation" and "NEP Information" submission types and View buttons |
 | Frontend | `src/principle/frontend/principleofficesubmission.js` | "Infrastructure", "Scholarships", "Fellowships", "Accreditation" and "NEP Information" submission types and View buttons |
-| Frontend | `src/Admin-Frontend/template/pdfdownload.js` | Infrastructure, Scholarship, Accreditation and NEP tick boxes and data; compressed PDF |
+| Frontend | `src/Admin-Frontend/template/pdfdownload.js` | Infrastructure, Scholarship, Accreditation and NEP tick boxes and data; compressed PDF; pages broken between rows; text position fix |
 | Frontend | `src/Admin-Frontend/template/PdfReportTable.js` | Includes the Infrastructure, Scholarship, Accreditation and NEP sections |
 | Frontend | `src/index.js` | Loads the local testing switch |
 
-New files: `office-backend/controllers/nepController.js`, the NEP SQL script, `src/office/frontend/nep_information.js`, `src/Admin-Frontend/components/nepview.js`, `src/Admin-Frontend/template/PdfReportNep.js`, `src/utils/localApi.js`, `accreditationController.js`, the Accreditation SQL script, `src/office/frontend/accreditation.js`, `src/Admin-Frontend/components/accreditationview.js`, `src/Admin-Frontend/components/viewpanel.js`, `src/Admin-Frontend/template/PdfReportAccreditation.js`, `scholarshipController.js`, the Scholarship SQL script, `src/office/frontend/scholarship.js`, `src/Admin-Frontend/components/scholarshipview.js`, `src/Admin-Frontend/template/PdfReportScholarship.js`, `infrastructureController.js`, the Infrastructure SQL script, `src/office/frontend/infrastructure.js`, `src/Admin-Frontend/components/infrastructureview.js`, `src/Admin-Frontend/template/PdfReportInfrastructure.js`.
+New files: `office-backend/controllers/nepController.js`, the NEP SQL script, `src/office/frontend/nep_information.js`, `src/Admin-Frontend/components/nepview.js`, `src/Admin-Frontend/template/PdfReportNep.js`, `src/utils/localApi.js`, `accreditationController.js`, the Accreditation SQL script, `src/office/frontend/accreditation.js`, `src/Admin-Frontend/components/accreditationview.js`, `src/Admin-Frontend/components/viewpanel.js`, `src/Admin-Frontend/template/PdfReportAccreditation.js`, `scholarshipController.js`, the Scholarship SQL script, `src/office/frontend/scholarship.js`, `src/Admin-Frontend/components/scholarshipview.js`, `src/Admin-Frontend/template/PdfReportScholarship.js`, `infrastructureController.js`, the Infrastructure SQL script, `src/office/frontend/infrastructure.js`, `src/Admin-Frontend/components/infrastructureview.js`, `src/Admin-Frontend/template/PdfReportInfrastructure.js`, `src/Admin-Frontend/template/pageBreaks.js`.
 
 ## Open items
 
@@ -303,10 +303,15 @@ New files: `office-backend/controllers/nepController.js`, the NEP SQL script, `s
 
 Found in the existing report (on `master`, not changed by this branch):
 
-- [ ] Pages are cut at a fixed height, so a table row can be split between two pages.
 - [ ] The academic year list is fixed in code (2024-2025 to 2026-2027) and opens on 2024-2025.
 
 ## Change log (newest first)
+
+### 2026-12-09 01:09 IST: PDF report page breaks and text position
+- **Commits:** frontend `c46ed2d`
+- **Done:** New `pageBreaks.js` chooses where each page ends, so table rows and staff records are not split and headings stay with their tables. Also fixed text being drawn too low in the PDF: Tailwind's `img { display: block }` upsets how `html2canvas` measures fonts, so `pdfdownload.js` overrides it while capturing. The Infrastructure tables use a tighter line height and stay on one page.
+- **SQL:** none.
+- **Tested:** both years downloaded locally (2024-2025: 14 pages, was 13; 2025-2026: 7 pages). No row or small table cut.
 
 ### 2026-12-09 00:55 IST: Smaller PDF report
 - **Commits:** frontend `bf952b0`
