@@ -4,6 +4,7 @@ const { officeLogin, forgotOfficePassword, verifyOfficeOtp, resetOfficePassword 
 const basicInformationController = require('../controllers/basicInformationController');
 const officeSectionsController = require('../controllers/officeSectionsController');
 const nepController = require('../controllers/nepController');
+const accreditationController = require('../controllers/accreditationController');
 const nonTeachingCtrl = require('../controllers/nonteachingcontrol');
 const teachingCtrl = require('../controllers/teachingcontrol');
 const officeSubmissionController = require('../controllers/nonTeachingFinalController');
@@ -44,6 +45,11 @@ router.get('/bank-accounts', officeSectionsController.getBankAccounts);
 router.post('/bank-accounts', officeSectionsController.saveBankAccounts);
 router.get('/section-locks', officeSectionsController.getSectionLocks);
 router.post('/section-lock', officeSectionsController.lockSection);
+
+// Accreditation
+router.get('/accreditation', accreditationController.getAccreditation);
+router.post('/accreditation', accreditationController.saveAccreditation);
+router.post('/accreditation/lock', accreditationController.lockAccreditation);
 
 // NEP Information
 router.get('/nep', nepController.getNepInformation);
