@@ -3,18 +3,21 @@
 Covers both repositories: this backend and the React frontend (`College-AI-Project-React`).
 
 **Status:** in progress. Tested on a local setup only. **Not pushed, not merged, not deployed.**
-**Last updated:** 2026-12-09 00:14 IST
+**Last updated:** 2026-12-09 00:26 IST
 
 ## Deploy checklist (in this order)
 
 1. Export a backup of the live database (Hostinger phpMyAdmin).
 2. Run the SQL scripts listed under [Database changes](#database-changes) in phpMyAdmin.
-3. If the live backend runs with `DB_MODE=bridge`, update `aishe-bridge/index.php` (not in either repository) to allow `nep_information` and `nep_programmes`. The new code uses `INSERT ... ON DUPLICATE KEY UPDATE` and a `DELETE` with a `NOT EXISTS` subquery, so check that the bridge accepts both. **Bridge mode has not been tested.**
+3. If the live backend runs with `DB_MODE=bridge`, update `aishe-bridge/index.php` (not in either repository) to allow `nep_information`, `nep_programmes`, `accreditation_status` and `accreditation_details`. The new code uses `INSERT ... ON DUPLICATE KEY UPDATE` and a `DELETE` with a `NOT EXISTS` subquery, so check that the bridge accepts both. **Bridge mode has not been tested.**
 4. Merge `feature/office-info` into `main` (backend) and `master` (frontend).
 5. Deploy the backend first, then the frontend.
-6. Check: the office user's **NEP Information** page loads; the Nodal officer and Principal can click **View** on the NEP row in Office Submission; the Report shows section **I: NEP Information** for the chosen year.
+6. Check: the office user's **Accreditation** and **NEP Information** pages load; the Nodal officer and Principal can click **View** on both rows in Office Submission; the Report shows sections **I: Accreditation** and **J: NEP Information** for the chosen year.
 
-The Basic Information work already on `main` (not part of this branch) also needs the `BANK_ENC_KEY` environment variable on the server for bank details.
+Work already on `main` that is not part of this branch has its own needs:
+
+- Basic Information: the `BANK_ENC_KEY` environment variable on the server, for bank details.
+- Financial Information (`1366f3d`): its messages ask for `DB-UPDATE-FINANCIAL-2026-12-09.sql` and a new `aishe-bridge/index.php`. Neither file is in this repository. Ask its author.
 
 ## Database changes
 
@@ -22,8 +25,9 @@ The Basic Information work already on `main` (not part of this branch) also need
 |---|---|---|---|---|---|
 | 1 | `2026-12-08-basic-information.sql` | Basic Information (already on `main`) | New columns and 3 new tables | Applied | Not in the live export of 2026-12-08 23:27. Check before running. |
 | 2 | `2026-12-08-nep-information.sql` | **This branch** | 2 new tables | Applied 2026-12-08 23:53 | **Not run** |
+| 3 | `2026-12-09-accreditation.sql` | **This branch** | 2 new tables | Applied 2026-12-09 00:18 | **Not run** |
 
-Both scripts are safe to run twice.
+These three scripts are safe to run twice.
 
 ### NEP Information SQL
 
@@ -70,6 +74,75 @@ DROP TABLE IF EXISTS nep_information;
 DELETE FROM office_submission WHERE type = 'NEP Information';
 ```
 
+### Accreditation SQL
+
+No existing table is altered. Locking the page adds a row to `office_submission` with `type = 'Accreditation'`.
+
+```sql
+-- "Whether Institution accredited", one answer per academic year.
+CREATE TABLE IF NOT EXISTS accreditation_status (
+  id            INT AUTO_INCREMENT PRIMARY KEY,
+  academic_year VARCHAR(20) NOT NULL,
+  accredited    TINYINT(1)  NOT NULL COMMENT '1 = Yes, 0 = No',
+  updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_accreditation_year (academic_year)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Rows of the Accreditation Details table. Dropdown values are stored as text,
+-- so the choices can change without changing this table.
+CREATE TABLE IF NOT EXISTS accreditation_details (
+  id             INT AUTO_INCREMENT PRIMARY KEY,
+  academic_year  VARCHAR(20)  NOT NULL,
+  body           VARCHAR(30)  NOT NULL COMMENT 'Accreditation Body',
+  name           VARCHAR(255) NOT NULL,
+  score_provided TINYINT(1)   NOT NULL COMMENT '1 = Yes, 0 = No',
+  max_score      DECIMAL(8,2) NULL,
+  score          DECIMAL(8,2) NULL,
+  cycle          VARCHAR(10)  NOT NULL,
+  status         VARCHAR(30)  NOT NULL,
+  valid_until    DATE         NOT NULL COMMENT 'Date of Accreditation Validity',
+  grade          VARCHAR(10)  NOT NULL,
+  updated_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY idx_accreditation_details (academic_year)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+Undo (deletes everything entered in Accreditation):
+
+```sql
+DROP TABLE IF EXISTS accreditation_details;
+DROP TABLE IF EXISTS accreditation_status;
+DELETE FROM office_submission WHERE type = 'Accreditation';
+```
+
+## What was built: Accreditation
+
+A new office sidebar page, saved per academic year: "Whether Institution accredited" (Yes / No) and, for Yes, a table of accreditations.
+
+| Field | Choices (taken from the AISHE portal) |
+|---|---|
+| Accreditation Body | National Assessment and Accreditation Council, Indian Council of Agricultural Research, Others |
+| Name | Free text |
+| Is Score Provided | Yes, No |
+| Maximum Score, Score | Required only when a score is provided. Up to 2 decimals, Score not above Maximum |
+| Cycle of Accreditation | Cycle 1 to Cycle 5 |
+| Status of Accreditation | Valid, Invalid |
+| Date of Accreditation Validity | Date |
+| Grade | A++, A+, A, B++, B+, B, C, D |
+
+The choices are listed in both `accreditationController.js` and `accreditation.js`; change them together.
+
+- **Save** replaces all rows for the year in one step (at most 20). Saving "No" removes them, after a confirmation.
+- **Lock** needs a saved page with no unsaved changes. Only the office user can lock; the Nodal officer unlocks from Office Submission. Principal access is view-only.
+- Nodal officer and Principal: **View** on the Accreditation row in Office Submission.
+- PDF report (Admin): an "Accreditation" tick box adds section **I: Accreditation**.
+
+| Method and path (under `/api/office`) | Body | Purpose |
+|---|---|---|
+| `GET /accreditation` | | Answer, rows and lock state. Staff may pass `?year=` |
+| `POST /accreditation` | `accredited`, `rows` | Save |
+| `POST /accreditation/lock` | | Lock the page |
+
 ## What was built: NEP Information
 
 A new office sidebar page with three Yes/No sections, saved per academic year.
@@ -91,7 +164,7 @@ Rules:
 
 **Admin and Principal view:** in **Office Submission**, the NEP Information row has a **View** button that shows the answers, rows, totals and lock state below the table, for the academic year chosen on that screen. Read-only; there is no separate menu item.
 
-**PDF report (Admin):** a "NEP Information" tick box adds section **I: NEP Information** for the report's academic year. Figures are printed only for sections submitted with "Yes".
+**PDF report (Admin):** a "NEP Information" tick box adds section **J: NEP Information** for the report's academic year. Figures are printed only for sections submitted with "Yes".
 
 ### API (all under `/api/office`)
 
@@ -108,19 +181,21 @@ Rules:
 
 | Repository | File | Change |
 |---|---|---|
-| Backend | `office-backend/route/officeRoute.js` | Six NEP routes |
-| Frontend | `src/office/frontend/OfficeDashboard.js` | Sidebar button and page |
-| Frontend | `src/Admin-Frontend/components/officesubmission.js` | "NEP Information" submission type and View button |
-| Frontend | `src/principle/frontend/principleofficesubmission.js` | "NEP Information" submission type and View button |
-| Frontend | `src/Admin-Frontend/template/pdfdownload.js` | NEP tick box and data |
-| Frontend | `src/Admin-Frontend/template/PdfReportTable.js` | Includes the NEP section |
+| Backend | `office-backend/route/officeRoute.js` | Six NEP routes and three Accreditation routes |
+| Frontend | `src/office/frontend/OfficeDashboard.js` | Two sidebar buttons and pages; `min-w-0` on the content area so wide tables scroll inside it |
+| Frontend | `src/Admin-Frontend/components/officesubmission.js` | "Accreditation" and "NEP Information" submission types and View buttons |
+| Frontend | `src/principle/frontend/principleofficesubmission.js` | "Accreditation" and "NEP Information" submission types and View buttons |
+| Frontend | `src/Admin-Frontend/template/pdfdownload.js` | Accreditation and NEP tick boxes and data |
+| Frontend | `src/Admin-Frontend/template/PdfReportTable.js` | Includes the Accreditation and NEP sections |
 | Frontend | `src/index.js` | Loads the local testing switch |
 
-New files: `office-backend/controllers/nepController.js`, the NEP SQL script, `src/office/frontend/nep_information.js`, `src/Admin-Frontend/components/nepview.js`, `src/Admin-Frontend/template/PdfReportNep.js`, `src/utils/localApi.js`.
+New files: `office-backend/controllers/nepController.js`, the NEP SQL script, `src/office/frontend/nep_information.js`, `src/Admin-Frontend/components/nepview.js`, `src/Admin-Frontend/template/PdfReportNep.js`, `src/utils/localApi.js`, `accreditationController.js`, the Accreditation SQL script, `src/office/frontend/accreditation.js`, `src/Admin-Frontend/components/accreditationview.js`, `src/Admin-Frontend/components/viewpanel.js`, `src/Admin-Frontend/template/PdfReportAccreditation.js`.
 
 ## Open items
 
 - [ ] Confirm the discipline names against the AISHE portal dropdown. The names in `nep_information.js` were written from the backend's 22 codes.
+- [ ] Every field of an accreditation row is required, including Grade (the portal's list stops at D). Confirm this suits ICAR and Others.
+- [ ] Financial Information screens are not on frontend `master` yet. When they arrive, expect conflicts in `OfficeDashboard.js` and the two Office Submission screens.
 
 Found in the existing report (on `master`, not changed by this branch):
 
@@ -129,6 +204,18 @@ Found in the existing report (on `master`, not changed by this branch):
 - [ ] The academic year list is fixed in code (2024-2025 to 2026-2027) and opens on 2024-2025.
 
 ## Change log (newest first)
+
+### 2026-12-09 00:25 IST: Merged `main` into the backend branch
+- **Commits:** backend `df838fb` (brings in `1366f3d`, the Financial Information API)
+- **Done:** `officeRoute.js` conflicted because both sides added routes at the same place; kept both.
+- **SQL:** none from this branch. The Financial Information script is not in the repository and was not applied locally.
+- **Tested:** the backend starts and the Accreditation API checks pass. Financial Information was not tested.
+
+### 2026-12-09 00:25 IST: Accreditation
+- **Commits:** backend `5edba37`, frontend `dfea5a7`
+- **Done:** office sidebar page, API, lock and unlock, View in Office Submission, report section I (NEP moves to J).
+- **SQL:** `2026-12-09-accreditation.sql` (2 new tables), applied locally at 00:18.
+- **Tested:** API validation, lock, unlock and role limits. In the browser, the office page, View for Nodal officer and Principal, report preview and PDF download. The frontend production build compiles.
 
 ### 2026-12-09 00:14 IST: NEP inside Office Submission and in the PDF report
 - **Commits:** backend `84abf2f`, frontend `649c27d`
