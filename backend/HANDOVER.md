@@ -2,17 +2,33 @@
 
 Covers both repositories: this backend and the React frontend (`College-AI-Project-React`).
 
-**Status:** in progress. Tested on a local setup only. **Not pushed, not merged, not deployed.**
-**Last updated:** 2026-12-09 01:09 IST
+**Status:** finished and pushed to GitHub. **Not merged, not deployed, and no SQL has been run on the live database.**
+**Last updated:** 2026-12-09 01:12 IST
+
+Adds four pages for the office user (**Infrastructure**, **Scholarship**, **Accreditation**, **NEP Information**), their **View** buttons for the Nodal officer and Principal, their sections in the PDF report, and fixes to the PDF itself.
+
+## Where the code is
+
+| | Backend | Frontend |
+|---|---|---|
+| Repository | `AisheGasckk/admin-back` | `Ram082004/College-AI-Project-React` |
+| Branch | `feature/office-info` | `feature/office-info` |
+| Last code commit | `afb3352` (later commits change this file only) | `c46ed2d` |
+| Already contains | `main` up to `1366f3d` | `master` up to `26d8667` |
+| Merge into | `main` | `master` |
+
+If `main` or `master` has moved past those commits, merge it into the branch first and check the build.
+
+**How it was tested:** on a local copy of the live data (MariaDB 11.4, `DB_MODE=direct`). Not tested on the live server or in bridge mode.
 
 ## Deploy checklist (in this order)
 
 1. Export a backup of the live database (Hostinger phpMyAdmin).
-2. Run the SQL scripts listed under [Database changes](#database-changes) in phpMyAdmin.
+2. In phpMyAdmin, run scripts 2 to 5 listed under [Database changes](#database-changes), in that order. Run script 1 first if the live database does not have the Basic Information changes yet.
 3. If the live backend runs with `DB_MODE=bridge`, update `aishe-bridge/index.php` (not in either repository) to allow `nep_information`, `nep_programmes`, `accreditation_status`, `accreditation_details`, `scholarship_status`, `scholarship_counts` and `infrastructure_items`. The new code uses `INSERT ... ON DUPLICATE KEY UPDATE` and a `DELETE` with a `NOT EXISTS` subquery, so check that the bridge accepts both. **Bridge mode has not been tested.**
 4. Merge `feature/office-info` into `main` (backend) and `master` (frontend).
 5. Deploy the backend first, then the frontend.
-6. Check: the office user's **Infrastructure**, **Scholarship**, **Accreditation** and **NEP Information** pages load; the Nodal officer and Principal can click **View** on their rows in Office Submission; the Report shows sections **J: Infrastructure**, **K: Scholarships and Fellowships**, **L: Accreditation** and **M: NEP Information** for the chosen year.
+6. Check: the office user's **Infrastructure**, **Scholarship**, **Accreditation** and **NEP Information** pages load; the Nodal officer and Principal can click **View** on their rows in Office Submission; the Report shows sections **J: Infrastructure**, **K: Scholarships and Fellowships**, **L: Accreditation** and **M: NEP Information** for the chosen year; the downloaded PDF breaks its pages between rows.
 
 Work already on `main` that is not part of this branch has its own needs:
 
@@ -29,32 +45,7 @@ Work already on `main` that is not part of this branch has its own needs:
 | 4 | `2026-12-09-scholarship.sql` | **This branch** | 2 new tables | Applied 2026-12-09 00:33 | **Not run** |
 | 5 | `2026-12-09-infrastructure.sql` | **This branch** | 1 new table | Applied 2026-12-09 00:47 | **Not run** |
 
-All of these scripts are safe to run twice.
-
-### Infrastructure SQL
-
-No existing table is altered. Locking the page adds a row to `office_submission` with `type = 'Infrastructure'`.
-
-```sql
--- One row for each item of the form and academic year. A new item on the AISHE
--- form needs only a code change, not a new column.
-CREATE TABLE IF NOT EXISTS infrastructure_items (
-  id            INT AUTO_INCREMENT PRIMARY KEY,
-  academic_year VARCHAR(20) NOT NULL,
-  item          VARCHAR(40) NOT NULL COMMENT 'for example playground, library_books, iqac',
-  available     TINYINT(1)  NULL COMMENT '1 = ticked or Yes, 0 = not ticked or No, NULL = number only item',
-  value         DECIMAL(12,2) NULL COMMENT 'count or measure',
-  updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  UNIQUE KEY uq_infrastructure_item (academic_year, item)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-```
-
-Undo (deletes everything entered in Infrastructure):
-
-```sql
-DROP TABLE IF EXISTS infrastructure_items;
-DELETE FROM office_submission WHERE type = 'Infrastructure';
-```
+All of these scripts are safe to run twice. Script 1 ends with a check query that should list 34 rows. Scripts 2 to 5 only create new tables; their full SQL is below.
 
 ### NEP Information SQL
 
@@ -91,9 +82,7 @@ CREATE TABLE IF NOT EXISTS nep_programmes (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ```
 
-### Undo (only if needed)
-
-This deletes everything entered in NEP Information.
+Undo (deletes everything entered in NEP Information):
 
 ```sql
 DROP TABLE IF EXISTS nep_programmes;
@@ -179,6 +168,31 @@ Undo (deletes everything entered in Scholarships and Fellowships):
 DROP TABLE IF EXISTS scholarship_counts;
 DROP TABLE IF EXISTS scholarship_status;
 DELETE FROM office_submission WHERE type IN ('Scholarships', 'Fellowships');
+```
+
+### Infrastructure SQL
+
+No existing table is altered. Locking the page adds a row to `office_submission` with `type = 'Infrastructure'`.
+
+```sql
+-- One row for each item of the form and academic year. A new item on the AISHE
+-- form needs only a code change, not a new column.
+CREATE TABLE IF NOT EXISTS infrastructure_items (
+  id            INT AUTO_INCREMENT PRIMARY KEY,
+  academic_year VARCHAR(20) NOT NULL,
+  item          VARCHAR(40) NOT NULL COMMENT 'for example playground, library_books, iqac',
+  available     TINYINT(1)  NULL COMMENT '1 = ticked or Yes, 0 = not ticked or No, NULL = number only item',
+  value         DECIMAL(12,2) NULL COMMENT 'count or measure',
+  updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_infrastructure_item (academic_year, item)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+Undo (deletes everything entered in Infrastructure):
+
+```sql
+DROP TABLE IF EXISTS infrastructure_items;
+DELETE FROM office_submission WHERE type = 'Infrastructure';
 ```
 
 ## What was built: Infrastructure
@@ -280,6 +294,18 @@ Rules:
 | `DELETE /nep/programmes/:id` | | Delete a row |
 | `POST /nep/lock` | | Lock the page |
 
+## What was built: PDF report fixes
+
+These change the whole report, including the sections that were already on `master`.
+
+- **Size:** `compress: true`; the file went from about 90 MB to a few MB at the same resolution.
+- **Page breaks:** `pageBreaks.js` chooses where each page ends, so rows and staff records are not split and headings stay with their tables. Some pages therefore end with blank space. To keep another block on one page, give it `pageBreakInside: "avoid"`.
+- **Text position:** text was drawn too low. `pdfdownload.js` now overrides Tailwind's `img { display: block }` while the page is captured.
+
+## Local testing (optional)
+
+Put `REACT_APP_API_URL=http://localhost:5000` in the frontend's `.env.development.local` to send API calls to a local backend (`src/utils/localApi.js`). Without it, and in production builds, the frontend calls the live server as before.
+
 ## Existing files touched (watch for merge conflicts)
 
 | Repository | File | Change |
@@ -306,6 +332,12 @@ Found in the existing report (on `master`, not changed by this branch):
 - [ ] The academic year list is fixed in code (2024-2025 to 2026-2027) and opens on 2024-2025.
 
 ## Change log (newest first)
+
+### 2026-12-09 01:12 IST: Pushed for handover
+- **Commits:** this file only. Both `feature/office-info` branches pushed to GitHub.
+- **Done:** final handover notes. `main` and `master` were not changed.
+- **SQL:** none.
+- **Tested:** SQL in this file compared with the four scripts; backend files pass a syntax check; the frontend production build compiles.
 
 ### 2026-12-09 01:09 IST: PDF report page breaks and text position
 - **Commits:** frontend `c46ed2d`
