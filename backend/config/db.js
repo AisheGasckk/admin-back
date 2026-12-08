@@ -15,6 +15,7 @@ const DB_MODE = (process.env.DB_MODE || 'direct').toLowerCase() === 'bridge' ? '
 let promisePool;
 let transactionImpl;
 let closeImpl = async () => {};
+let bridgeFile = null; // PDF storage on Hostinger (bridge mode only)
 
 if (DB_MODE === 'bridge') {
   const bridge = createBridgePool({
@@ -24,6 +25,7 @@ if (DB_MODE === 'bridge') {
   });
   promisePool = bridge.pool;
   transactionImpl = bridge.transaction;
+  bridgeFile = bridge.file;
 } else {
   const pool = mysql.createPool({
     host: process.env.DB_HOST,
@@ -149,6 +151,7 @@ const close = () => closeImpl();
 module.exports = {
   pool: promisePool,
   transaction,
+  bridgeFile,
   close,
   testConnection,
   executeQuery,
