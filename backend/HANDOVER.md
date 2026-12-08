@@ -3,7 +3,7 @@
 Covers both repositories: this backend and the React frontend (`College-AI-Project-React`).
 
 **Status:** in progress. Tested on a local setup only. **Not pushed, not merged, not deployed.**
-**Last updated:** 2026-12-08 23:58 IST
+**Last updated:** 2026-12-09 00:01 IST
 
 ## Deploy checklist (in this order)
 
@@ -106,7 +106,7 @@ Rules:
 |---|---|---|
 | Backend | `office-backend/route/officeRoute.js` | Six NEP routes |
 | Frontend | `src/office/frontend/OfficeDashboard.js` | Sidebar button and page |
-| Frontend | `src/Admin-Frontend/components/officesubmission.js` | "NEP Information" added to the submission types |
+| Frontend | `src/Admin-Frontend/components/officesubmission.js` | "NEP Information" added to the submission types; Unlock button fix |
 | Frontend | `src/principle/frontend/principleofficesubmission.js` | Same |
 | Frontend | `src/index.js` | Loads the local testing switch |
 
@@ -116,9 +116,15 @@ New files: `office-backend/controllers/nepController.js`, the NEP SQL script, `s
 
 - [ ] Confirm the discipline names against the AISHE portal dropdown. The names in `nep_information.js` were written from the backend's 22 codes.
 - [ ] Admin and Principal see the lock status only. They cannot view the NEP answers, and there is no PDF report.
-- [ ] Not yet tried in the browser: the skill and apprenticeship sections, the Lock button, and the NEP row on the Office Submission screens.
+- [ ] The live site may still have the Unlock button bug fixed in `435176d` (it is on `master`). Until this branch is deployed, the only way to reopen a locked office submission from that screen is **Delete**.
 
 ## Change log (newest first)
+
+### 2026-12-09 00:01 IST: Unlock button fix and browser testing
+- **Commits:** frontend `435176d`
+- **Done:** on the Admin Office Submission screen the button always said "Lock", so locked submissions could not be unlocked there. This affected Teaching Staff, Non-Teaching Staff and Department Enrollment too, and was already on `master`.
+- **SQL:** none.
+- **Tested in the browser:** all three NEP sections submitted with "Yes" and the page locked; Admin and Principal see the NEP row; Admin unlock and lock again.
 
 ### 2026-12-08 23:58 IST: NEP Information
 - **Commits:** backend `b870c3b`, frontend `1509483`
