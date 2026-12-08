@@ -5,6 +5,7 @@ const basicInformationController = require('../controllers/basicInformationContr
 const officeSectionsController = require('../controllers/officeSectionsController');
 const nepController = require('../controllers/nepController');
 const accreditationController = require('../controllers/accreditationController');
+const scholarshipController = require('../controllers/scholarshipController');
 const nonTeachingCtrl = require('../controllers/nonteachingcontrol');
 const teachingCtrl = require('../controllers/teachingcontrol');
 const officeSubmissionController = require('../controllers/nonTeachingFinalController');
@@ -57,6 +58,11 @@ router.post('/financial-information/balance-sheet', express.raw({ type: 'applica
 router.delete('/financial-information/balance-sheet', financial.removeBalanceSheet);
 router.post('/financial-information/:section', financial.save);
 router.post('/financial-information/:section/lock', financial.lock);
+
+// Scholarships and Fellowships (:type is scholarship or fellowship)
+router.get('/scholarship/:type', scholarshipController.get);
+router.post('/scholarship/:type', scholarshipController.save);
+router.post('/scholarship/:type/lock', scholarshipController.lock);
 
 // Accreditation
 router.get('/accreditation', accreditationController.getAccreditation);
