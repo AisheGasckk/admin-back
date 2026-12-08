@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { officeLogin, forgotOfficePassword, verifyOfficeOtp, resetOfficePassword } = require('../controllers/officeController');
 const basicInformationController = require('../controllers/basicInformationController');
+const officeSectionsController = require('../controllers/officeSectionsController');
 const nonTeachingCtrl = require('../controllers/nonteachingcontrol');
 const teachingCtrl = require('../controllers/teachingcontrol');
 const officeSubmissionController = require('../controllers/nonTeachingFinalController');
@@ -33,6 +34,15 @@ router.get('/office-details', basicInformationController.getOfficeDetails);
 router.post('/office-details', basicInformationController.saveOfficeDetails);
 router.get('/institution-address', basicInformationController.getInstitutionAddress);
 router.post('/institution-address', basicInformationController.saveInstitutionAddress);
+
+// Residential Facility, Institution Bank Details and the per-tab lock
+// (the Nodal officer unlocks with PATCH /api/office-user/office-submission/:id/lock)
+router.get('/residential-facility', officeSectionsController.getResidentialFacility);
+router.post('/residential-facility', officeSectionsController.saveResidentialFacility);
+router.get('/bank-accounts', officeSectionsController.getBankAccounts);
+router.post('/bank-accounts', officeSectionsController.saveBankAccounts);
+router.get('/section-locks', officeSectionsController.getSectionLocks);
+router.post('/section-lock', officeSectionsController.lockSection);
 
 // Non-Teaching Staff routes
 router.get('/non-teaching-staff/dropdowns', nonTeachingCtrl.getNonTeachingDropdowns);
