@@ -44,6 +44,18 @@ router.post('/bank-accounts', officeSectionsController.saveBankAccounts);
 router.get('/section-locks', officeSectionsController.getSectionLocks);
 router.post('/section-lock', officeSectionsController.lockSection);
 
+// Financial Information (Income / Expenditure + Income Balance Sheet PDF)
+const financial = require('../controllers/financialController');
+router.get('/financial-information', financial.get);
+router.get('/financial-information/balance-sheet', financial.getBalanceSheet);
+router.post('/financial-information/balance-sheet', express.raw({ type: 'application/pdf', limit: '2mb' }), financial.uploadBalanceSheet,
+  (err, req, res, next) => (err.type === 'entity.too.large'
+    ? res.status(413).json({ success: false, message: 'The file must be less than 2 MB.' })
+    : next(err)));
+router.delete('/financial-information/balance-sheet', financial.removeBalanceSheet);
+router.post('/financial-information/:section', financial.save);
+router.post('/financial-information/:section/lock', financial.lock);
+
 // Non-Teaching Staff routes
 router.get('/non-teaching-staff/dropdowns', nonTeachingCtrl.getNonTeachingDropdowns);
 router.get('/non-teaching-staff', nonTeachingCtrl.getAllNonTeachingStaff);

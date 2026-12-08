@@ -199,6 +199,13 @@ function createBridgePool({ url, secret, timeoutMs = 20000 }) {
     raise(data);
   }
 
+  // PDF files kept in the "pdf" folder on Hostinger: op = file_put | file_get | file_delete.
+  async function file(op, name, data) {
+    const out = await call({ op, name, data }, { retries: op === 'file_get' ? 1 : 0 });
+    if (!out.ok) throw bridgeError(`BRIDGE_${out.code || 'ERROR'}`);
+    return out;
+  }
+
   const pool = {
     query,
     execute: query,
@@ -206,7 +213,7 @@ function createBridgePool({ url, secret, timeoutMs = 20000 }) {
       throw new Error('getConnection() is not available in DB_MODE=bridge. Use transaction() from config/db.');
     },
   };
-  return { pool, transaction, ping: () => call({ op: 'ping' }, { retries: 1 }) };
+  return { pool, transaction, file, ping: () => call({ op: 'ping' }, { retries: 1 }) };
 }
 
 module.exports = { createBridgePool, expandPlaceholders, toMysql2Result };
