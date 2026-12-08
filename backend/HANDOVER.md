@@ -136,7 +136,7 @@ Found in the existing report (on `master`, not changed by this branch):
 - **SQL:** none.
 - **Tested:** View, unlock and lock on the Admin screen, Principal view, report preview for two years and with NEP unticked, PDF download. The frontend production build compiles.
 
-### 2026-12-09 00:10 IST: Merged `master` into the branch
+### 2026-12-09 00:08 IST: Merged `master` into the branch
 - **Commits:** frontend `baeb50b` (brings in `8e78d6f`, the Basic Information screens)
 - **Done:** four files conflicted. Kept `master`'s dashboards and added "NEP Information" to its submission types. `master` has its own version of the Unlock button fix, which replaced `435176d`.
 - **SQL:** none.
