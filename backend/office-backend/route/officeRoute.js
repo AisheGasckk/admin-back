@@ -3,6 +3,7 @@ const router = express.Router();
 const { officeLogin, forgotOfficePassword, verifyOfficeOtp, resetOfficePassword } = require('../controllers/officeController');
 const basicInformationController = require('../controllers/basicInformationController');
 const officeSectionsController = require('../controllers/officeSectionsController');
+const nepController = require('../controllers/nepController');
 const nonTeachingCtrl = require('../controllers/nonteachingcontrol');
 const teachingCtrl = require('../controllers/teachingcontrol');
 const officeSubmissionController = require('../controllers/nonTeachingFinalController');
@@ -43,6 +44,14 @@ router.get('/bank-accounts', officeSectionsController.getBankAccounts);
 router.post('/bank-accounts', officeSectionsController.saveBankAccounts);
 router.get('/section-locks', officeSectionsController.getSectionLocks);
 router.post('/section-lock', officeSectionsController.lockSection);
+
+// NEP Information
+router.get('/nep', nepController.getNepInformation);
+router.post('/nep/answer', nepController.saveAnswer);
+router.post('/nep/programmes', nepController.saveProgramme);
+router.put('/nep/programmes/:id', nepController.saveProgramme);
+router.delete('/nep/programmes/:id', nepController.deleteProgramme);
+router.post('/nep/lock', nepController.lockNep);
 
 // Non-Teaching Staff routes
 router.get('/non-teaching-staff/dropdowns', nonTeachingCtrl.getNonTeachingDropdowns);
