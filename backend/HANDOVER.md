@@ -3,16 +3,16 @@
 Covers both repositories: this backend and the React frontend (`College-AI-Project-React`).
 
 **Status:** in progress. Tested on a local setup only. **Not pushed, not merged, not deployed.**
-**Last updated:** 2026-12-09 00:26 IST
+**Last updated:** 2026-12-09 00:40 IST
 
 ## Deploy checklist (in this order)
 
 1. Export a backup of the live database (Hostinger phpMyAdmin).
 2. Run the SQL scripts listed under [Database changes](#database-changes) in phpMyAdmin.
-3. If the live backend runs with `DB_MODE=bridge`, update `aishe-bridge/index.php` (not in either repository) to allow `nep_information`, `nep_programmes`, `accreditation_status` and `accreditation_details`. The new code uses `INSERT ... ON DUPLICATE KEY UPDATE` and a `DELETE` with a `NOT EXISTS` subquery, so check that the bridge accepts both. **Bridge mode has not been tested.**
+3. If the live backend runs with `DB_MODE=bridge`, update `aishe-bridge/index.php` (not in either repository) to allow `nep_information`, `nep_programmes`, `accreditation_status`, `accreditation_details`, `scholarship_status` and `scholarship_counts`. The new code uses `INSERT ... ON DUPLICATE KEY UPDATE` and a `DELETE` with a `NOT EXISTS` subquery, so check that the bridge accepts both. **Bridge mode has not been tested.**
 4. Merge `feature/office-info` into `main` (backend) and `master` (frontend).
 5. Deploy the backend first, then the frontend.
-6. Check: the office user's **Accreditation** and **NEP Information** pages load; the Nodal officer and Principal can click **View** on both rows in Office Submission; the Report shows sections **I: Accreditation** and **J: NEP Information** for the chosen year.
+6. Check: the office user's **Scholarship**, **Accreditation** and **NEP Information** pages load; the Nodal officer and Principal can click **View** on their rows in Office Submission; the Report shows sections **I: Scholarships and Fellowships**, **J: Accreditation** and **K: NEP Information** for the chosen year.
 
 Work already on `main` that is not part of this branch has its own needs:
 
@@ -26,8 +26,9 @@ Work already on `main` that is not part of this branch has its own needs:
 | 1 | `2026-12-08-basic-information.sql` | Basic Information (already on `main`) | New columns and 3 new tables | Applied | Not in the live export of 2026-12-08 23:27. Check before running. |
 | 2 | `2026-12-08-nep-information.sql` | **This branch** | 2 new tables | Applied 2026-12-08 23:53 | **Not run** |
 | 3 | `2026-12-09-accreditation.sql` | **This branch** | 2 new tables | Applied 2026-12-09 00:18 | **Not run** |
+| 4 | `2026-12-09-scholarship.sql` | **This branch** | 2 new tables | Applied 2026-12-09 00:33 | **Not run** |
 
-These three scripts are safe to run twice.
+All of these scripts are safe to run twice.
 
 ### NEP Information SQL
 
@@ -115,6 +116,63 @@ DROP TABLE IF EXISTS accreditation_status;
 DELETE FROM office_submission WHERE type = 'Accreditation';
 ```
 
+### Scholarship SQL
+
+No existing table is altered. Locking a tab adds a row to `office_submission` with `type = 'Scholarships'` or `'Fellowships'`.
+
+```sql
+-- "Whether Institution maintains scholarships / fellowships data".
+CREATE TABLE IF NOT EXISTS scholarship_status (
+  id            INT AUTO_INCREMENT PRIMARY KEY,
+  academic_year VARCHAR(20) NOT NULL,
+  type          VARCHAR(20) NOT NULL COMMENT 'scholarship, fellowship',
+  maintained    TINYINT(1)  NOT NULL COMMENT '1 = Yes, 0 = No',
+  updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_scholarship_status (academic_year, type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Student numbers: one row for each line of the table and each category column.
+-- The "Total" column on screen is not stored (General + SC + ST + OBC).
+CREATE TABLE IF NOT EXISTS scholarship_counts (
+  id            INT AUTO_INCREMENT PRIMARY KEY,
+  academic_year VARCHAR(20)  NOT NULL,
+  type          VARCHAR(20)  NOT NULL COMMENT 'scholarship, fellowship',
+  student_group VARCHAR(10)  NOT NULL COMMENT 'TOTAL, PWBD, MUSLIM, OTHER',
+  category      VARCHAR(10)  NOT NULL COMMENT 'GEN, EWS, SC, ST, OBC',
+  male          INT UNSIGNED NOT NULL DEFAULT 0,
+  female        INT UNSIGNED NOT NULL DEFAULT 0,
+  transgender   INT UNSIGNED NOT NULL DEFAULT 0,
+  updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_scholarship_counts (academic_year, type, student_group, category)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+Undo (deletes everything entered in Scholarships and Fellowships):
+
+```sql
+DROP TABLE IF EXISTS scholarship_counts;
+DROP TABLE IF EXISTS scholarship_status;
+DELETE FROM office_submission WHERE type IN ('Scholarships', 'Fellowships');
+```
+
+## What was built: Scholarship
+
+A new office sidebar page with two tabs, **Scholarships** and **Fellowships**, saved per academic year. Both ask whether the institution maintains the data and, for Yes, show the same table as the AISHE portal.
+
+- Columns: General Including EWS, EWS, SC, ST, OBC, each Male / Female / Trans. The Total columns are calculated (General + SC + ST + OBC) and not stored.
+- Lines: Total, PwBD, Muslim Minority, Other Minority.
+- EWS cannot exceed General, and no line can exceed the Total line.
+- Each tab has its own Save and Lock and its own row in Office Submission, with **View** for the Nodal officer and Principal.
+- PDF report (Admin): one tick box adds section **I: Scholarships and Fellowships**.
+
+**Why `category_master` is not used:** it has no EWS category, and adding one would put EWS into the existing enrollment and staff dropdowns. Its "General Category" line also means something different from this table's "Total". The lines and columns are listed in `scholarshipController.js` and `scholarship.js`; change them together.
+
+| Method and path (under `/api/office`), `:type` is `scholarship` or `fellowship` | Body | Purpose |
+|---|---|---|
+| `GET /scholarship/:type` | | Answer, numbers and lock state. Staff may pass `?year=` |
+| `POST /scholarship/:type` | `maintained`, `counts` | Save |
+| `POST /scholarship/:type/lock` | | Lock the tab |
+
 ## What was built: Accreditation
 
 A new office sidebar page, saved per academic year: "Whether Institution accredited" (Yes / No) and, for Yes, a table of accreditations.
@@ -135,7 +193,7 @@ The choices are listed in both `accreditationController.js` and `accreditation.j
 - **Save** replaces all rows for the year in one step (at most 20). Saving "No" removes them, after a confirmation.
 - **Lock** needs a saved page with no unsaved changes. Only the office user can lock; the Nodal officer unlocks from Office Submission. Principal access is view-only.
 - Nodal officer and Principal: **View** on the Accreditation row in Office Submission.
-- PDF report (Admin): an "Accreditation" tick box adds section **I: Accreditation**.
+- PDF report (Admin): an "Accreditation" tick box adds section **J: Accreditation**.
 
 | Method and path (under `/api/office`) | Body | Purpose |
 |---|---|---|
@@ -164,7 +222,7 @@ Rules:
 
 **Admin and Principal view:** in **Office Submission**, the NEP Information row has a **View** button that shows the answers, rows, totals and lock state below the table, for the academic year chosen on that screen. Read-only; there is no separate menu item.
 
-**PDF report (Admin):** a "NEP Information" tick box adds section **J: NEP Information** for the report's academic year. Figures are printed only for sections submitted with "Yes".
+**PDF report (Admin):** a "NEP Information" tick box adds section **K: NEP Information** for the report's academic year. Figures are printed only for sections submitted with "Yes".
 
 ### API (all under `/api/office`)
 
@@ -181,15 +239,15 @@ Rules:
 
 | Repository | File | Change |
 |---|---|---|
-| Backend | `office-backend/route/officeRoute.js` | Six NEP routes and three Accreditation routes |
-| Frontend | `src/office/frontend/OfficeDashboard.js` | Two sidebar buttons and pages; `min-w-0` on the content area so wide tables scroll inside it |
-| Frontend | `src/Admin-Frontend/components/officesubmission.js` | "Accreditation" and "NEP Information" submission types and View buttons |
-| Frontend | `src/principle/frontend/principleofficesubmission.js` | "Accreditation" and "NEP Information" submission types and View buttons |
-| Frontend | `src/Admin-Frontend/template/pdfdownload.js` | Accreditation and NEP tick boxes and data |
-| Frontend | `src/Admin-Frontend/template/PdfReportTable.js` | Includes the Accreditation and NEP sections |
+| Backend | `office-backend/route/officeRoute.js` | Six NEP, three Accreditation and three Scholarship routes |
+| Frontend | `src/office/frontend/OfficeDashboard.js` | Three sidebar buttons and pages; `min-w-0` on the content area so wide tables scroll inside it |
+| Frontend | `src/Admin-Frontend/components/officesubmission.js` | "Scholarships", "Fellowships", "Accreditation" and "NEP Information" submission types and View buttons |
+| Frontend | `src/principle/frontend/principleofficesubmission.js` | "Scholarships", "Fellowships", "Accreditation" and "NEP Information" submission types and View buttons |
+| Frontend | `src/Admin-Frontend/template/pdfdownload.js` | Scholarship, Accreditation and NEP tick boxes and data |
+| Frontend | `src/Admin-Frontend/template/PdfReportTable.js` | Includes the Scholarship, Accreditation and NEP sections |
 | Frontend | `src/index.js` | Loads the local testing switch |
 
-New files: `office-backend/controllers/nepController.js`, the NEP SQL script, `src/office/frontend/nep_information.js`, `src/Admin-Frontend/components/nepview.js`, `src/Admin-Frontend/template/PdfReportNep.js`, `src/utils/localApi.js`, `accreditationController.js`, the Accreditation SQL script, `src/office/frontend/accreditation.js`, `src/Admin-Frontend/components/accreditationview.js`, `src/Admin-Frontend/components/viewpanel.js`, `src/Admin-Frontend/template/PdfReportAccreditation.js`.
+New files: `office-backend/controllers/nepController.js`, the NEP SQL script, `src/office/frontend/nep_information.js`, `src/Admin-Frontend/components/nepview.js`, `src/Admin-Frontend/template/PdfReportNep.js`, `src/utils/localApi.js`, `accreditationController.js`, the Accreditation SQL script, `src/office/frontend/accreditation.js`, `src/Admin-Frontend/components/accreditationview.js`, `src/Admin-Frontend/components/viewpanel.js`, `src/Admin-Frontend/template/PdfReportAccreditation.js`, `scholarshipController.js`, the Scholarship SQL script, `src/office/frontend/scholarship.js`, `src/Admin-Frontend/components/scholarshipview.js`, `src/Admin-Frontend/template/PdfReportScholarship.js`.
 
 ## Open items
 
@@ -204,6 +262,12 @@ Found in the existing report (on `master`, not changed by this branch):
 - [ ] The academic year list is fixed in code (2024-2025 to 2026-2027) and opens on 2024-2025.
 
 ## Change log (newest first)
+
+### 2026-12-09 00:39 IST: Scholarship
+- **Commits:** backend `00698c6`, frontend `dc90e96`
+- **Done:** office sidebar page with Scholarships and Fellowships tabs, API, lock and unlock, View in Office Submission, report section I (Accreditation moves to J, NEP to K).
+- **SQL:** `2026-12-09-scholarship.sql` (2 new tables), applied locally at 00:33.
+- **Tested:** API validation, lock, unlock and role limits. In the browser, both tabs, View for Nodal officer and Principal, report preview and PDF download. The frontend production build compiles.
 
 ### 2026-12-09 00:25 IST: Merged `main` into the backend branch
 - **Commits:** backend `df838fb` (brings in `1366f3d`, the Financial Information API)
