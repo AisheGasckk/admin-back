@@ -66,9 +66,20 @@ async function readAll(year) {
   return { success: true, academic_year: year, locked: !!(locks[0] && locks[0].is_locked), sections, programmes };
 }
 
+// The office always gets the current year. Staff (Nodal officer / Principal) also get the
+// list of years with NEP data and may ask for one of them: GET /nep?year=2024-2025
 exports.getNepInformation = async (req, res) => {
   try {
-    res.json(await readAll(await currentAcademicYear()));
+    const current = await currentAcademicYear();
+    if (req.identity.role !== 'staff') return res.json(await readAll(current));
+
+    const [[answered], [added]] = await Promise.all([
+      pool.query('SELECT DISTINCT academic_year FROM nep_information'),
+      pool.query('SELECT DISTINCT academic_year FROM nep_programmes'),
+    ]);
+    const years = [...new Set([current, ...[...answered, ...added].map(r => r.academic_year)].filter(Boolean))].sort().reverse();
+    const year = years.includes(req.query.year) ? req.query.year : current;
+    res.json({ ...(await readAll(year)), years });
   } catch (err) {
     sendError(res, err, 'fetch the NEP information');
   }
