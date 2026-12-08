@@ -5,6 +5,10 @@ const { pool } = require('../config/db');
 const ALLOWED_TABLES = new Set(['teaching_staff', 'basic_information', 'office_details', 'institution_address']);
 const columnCache = new Map(); // table -> { cols: Set, at: ms }
 const COLUMN_RECHECK_MS = 60 * 1000;
+// Set by the database, never by a request: the primary key and the automatic timestamps.
+// (Screens that post a whole saved row back would otherwise send the timestamps as ISO text,
+// which MySQL refuses.)
+const SERVER_COLUMNS = new Set(['id', 'created_at', 'updated_at']);
 
 // Column names of a table. "SHOW COLUMNS" is refused by the Hostinger bridge, so read the
 // column list from an empty SELECT instead (works in direct and bridge mode).
@@ -14,7 +18,7 @@ const COLUMN_RECHECK_MS = 60 * 1000;
 async function columnsOf(table, keys = []) {
   if (!ALLOWED_TABLES.has(table)) throw new Error(`Unknown table ${table}`);
   const hit = columnCache.get(table);
-  const unknownKey = hit && keys.some(k => k !== 'id' && !hit.cols.has(k));
+  const unknownKey = hit && keys.some(k => !SERVER_COLUMNS.has(k) && !hit.cols.has(k));
   if (!hit || (unknownKey && Date.now() - hit.at > COLUMN_RECHECK_MS)) {
     const [, fields] = await pool.query(`SELECT * FROM ${table} LIMIT 0`);
     columnCache.set(table, { cols: new Set((fields || []).map(f => f.name)), at: Date.now() });
@@ -22,12 +26,12 @@ async function columnsOf(table, keys = []) {
   return columnCache.get(table).cols;
 }
 
-// Keep only real columns of the table; never let the caller set the primary key.
+// Keep only real columns of the table; never let the caller set the primary key or timestamps.
 async function pickColumns(table, data) {
   const cols = await columnsOf(table, Object.keys(data || {}));
   const out = {};
   for (const [k, v] of Object.entries(data || {})) {
-    if (k !== 'id' && cols.has(k)) out[k] = v;
+    if (!SERVER_COLUMNS.has(k) && cols.has(k)) out[k] = v;
   }
   return out;
 }

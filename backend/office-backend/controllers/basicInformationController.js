@@ -10,15 +10,51 @@ const DISCIPLINE_CODES = [
   'JMC', 'LAW', 'LIB', 'MED', 'NUR', 'PHA', 'REH', 'SAN', 'SCI', 'SPS', 'VOC',
 ];
 
-function normalizeBasic(body) {
-  const b = { ...(body || {}) };
-  if ('gender_only' in b) {
-    // 8. G = girls only, B = boys only, N = no. The old Yes/No column follows it.
-    b.gender_only = oneOf(b.gender_only, ['G', 'B', 'N'], 'gender_only');
-    b.exclusive_group = b.gender_only === null ? null : (b.gender_only === 'N' ? 0 : 1);
-  } else if ('exclusive_group' in b && ['0', 'false', 'no'].includes(String(b.exclusive_group).trim().toLowerCase())) {
-    b.gender_only = 'N'; // older screen sent only Yes/No: "No" is still known exactly
+// 8. Exclusively for one gender: G = girls only, B = boys only, N = no.
+const GENDER_ONLY = ['G', 'B', 'N'];
+
+// A value that is already in the database, read leniently (never refused).
+const savedFlag = v => { try { return yesNo(v, 'saved value'); } catch (e) { return null; } };
+const savedCode = (v, allowed) => {
+  const s = v === null || v === undefined ? '' : String(v).trim().toUpperCase();
+  return allowed.includes(s) ? s : null;
+};
+
+// Question 8 is stored twice: gender_only (G/B/N, new screen) and exclusive_group (1/0, the
+// old screen and the PDF). Keep the two in step.
+// The old screen posts the whole saved row back, including a gender_only it cannot show or
+// change, so the answer the user actually changed decides:
+//   - gender_only changed (new screen), or the Yes/No did not change: gender_only decides.
+//   - only the Yes/No changed (old screen): it decides. "No" is N; "Yes" keeps a saved G/B,
+//     otherwise the gender is left blank for the new screen to ask.
+// A blank gender_only never clears a saved Yes/No.
+function syncGender(b, saved) {
+  const hasG = 'gender_only' in b;
+  const hasE = 'exclusive_group' in b;
+  if (!hasG && !hasE) return;
+  const s = saved || {};
+  const savedG = savedCode(s.gender_only, GENDER_ONLY);
+  const savedE = savedFlag(s.exclusive_group);
+  const g = hasG ? oneOf(b.gender_only, GENDER_ONLY, 'gender_only') : null;
+  const e = hasE ? yesNo(b.exclusive_group, '8. Exclusively meant for one gender') : null;
+  if (hasG) b.gender_only = g;
+  if (hasE) b.exclusive_group = e;
+
+  const onlyYesNoChanged = hasE && e !== savedE && !(hasG && g !== savedG);
+  if (hasG && !onlyYesNoChanged) {
+    if (g !== null) b.exclusive_group = g === 'N' ? 0 : 1;
+    else if (e === 0) b.gender_only = 'N'; // "No" is known exactly
+    return;
   }
+  if (e === 0) b.gender_only = 'N';
+  else if (e === 1) b.gender_only = savedG === 'G' || savedG === 'B' ? savedG : null;
+  else b.gender_only = null;
+}
+
+// saved = the row as it is in the database now (null when there is none yet)
+function normalizeBasic(body, saved) {
+  const b = { ...(body || {}) };
+  syncGender(b, saved);
   if ('disciplines' in b) {
     const list = Array.isArray(b.disciplines) ? b.disciplines : String(b.disciplines || '').split(',');
     const codes = new Set(list.map(s => String(s).trim().toUpperCase()).filter(Boolean));
@@ -53,13 +89,18 @@ async function readSingle(table, res, what) {
 // Update the single row of the table (or create it), refused while the section is locked.
 async function saveSingle({ table, section, body, normalize, res, what }) {
   try {
-    const data = await pickColumns(table, normalize ? normalize(body) : body);
+    const [year, [rows]] = await Promise.all([currentAcademicYear(), pool.query(`SELECT * FROM ${table} LIMIT 1`)]);
+    const saved = rows[0] || null;
+    const input = normalize ? normalize(body, saved) : { ...(body || {}) };
+    // No screen edits a date/time column of these tables (created_at, updated_at ...), but the
+    // old screen sends the saved row back with them as ISO text, which MySQL refuses.
+    if (saved) for (const k of Object.keys(input)) if (saved[k] instanceof Date) delete input[k];
+    const data = await pickColumns(table, input);
     if (!Object.keys(data).length) throw badRequest('Nothing to save.');
-    const [year, [rows]] = await Promise.all([currentAcademicYear(), pool.query(`SELECT id FROM ${table} LIMIT 1`)]);
     const steps = [];
     if (year) steps.push(unlockedCheckStep(SECTIONS[section], year, lockedError()));
-    steps.push(rows.length
-      ? { sql: `UPDATE ${table} SET ? WHERE id = ?`, params: [data, rows[0].id] }
+    steps.push(saved
+      ? { sql: `UPDATE ${table} SET ? WHERE id = ?`, params: [data, saved.id] }
       : { sql: `INSERT INTO ${table} SET ?`, params: [data] });
     await transaction({ steps });
     return res.json({ success: true });
@@ -90,4 +131,4 @@ exports.saveInstitutionAddress = (req, res) => saveSingle({
 });
 
 exports.DISCIPLINE_CODES = DISCIPLINE_CODES;
-exports._test = { normalizeBasic, normalizeOfficers };
+exports._test = { normalizeBasic, normalizeOfficers, syncGender };
